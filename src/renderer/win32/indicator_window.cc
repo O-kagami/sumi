@@ -257,7 +257,11 @@ const char* GetIndicatorLabel(int mode) {
     case commands::FULL_KATAKANA:
       return "ア";
     case commands::HALF_ASCII:
+#if defined(SUMI_IME_PREVIEW)
+      return "A";
+#else
       return "_A";
+#endif
     case commands::FULL_ASCII:
       return "Ａ";
     case commands::HALF_KATAKANA:

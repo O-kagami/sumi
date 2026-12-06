@@ -89,6 +89,14 @@ constexpr int kWindowBorder = 1;
 constexpr int kFooterSeparatorHeight = 1;
 constexpr int kRowRectPadding = 4;
 
+constexpr int kSumiListMinimumWidthDip = 192;
+constexpr int kSumiListRowPaddingDip = 7;
+constexpr int kSumiListHeaderInsetDip = 12;
+constexpr int kSumiListHeaderPaddingDip = 7;
+constexpr int kSumiSelectionInsetDip = 4;
+constexpr int kSumiSelectionRadiusDip = 5;
+constexpr int kSumiSelectionAccentWidthDip = 3;
+
 // usage type for each column.
 enum COLUMN_TYPE {
   COLUMN_SHORTCUT = 0,  // show shortcut key
@@ -101,6 +109,8 @@ enum COLUMN_TYPE {
 
 constexpr char kMinimumCandidateAndDescriptionWidthAsString[] =
     "そのほかの文字種";
+
+constexpr std::wstring_view kSumiListHeading = L"候補";
 
 using ::mozc::renderer::RendererStyle;
 
@@ -115,12 +125,6 @@ CRect ToCRect(const Rect& rect) {
 COLORREF ToColorRef(const RendererStyle::RGBAColor& color) {
   return RGB(static_cast<int>(color.r()), static_cast<int>(color.g()),
              static_cast<int>(color.b()));
-}
-
-RendererStyleHandler::RendererStyleType GetRendererStyleType(
-    const commands::CandidateWindow& candidate_window) {
-  return RendererStyleHandler::GetRendererStyleTypeForCandidateWindow(
-      candidate_window);
 }
 
 RendererStyle GetCurrentRendererStyle(
@@ -157,8 +161,40 @@ COLORREF GetDefaultBackgroundColor(const RendererStyle& style) {
       style.candidate_style().background_color());
 }
 
+bool UsesDarkBackdrop(COLORREF color) {
+  return 299 * GetRValue(color) + 587 * GetGValue(color) +
+             114 * GetBValue(color) <
+         128000;
+}
+
 COLORREF GetSelectedRowFrameColor(const RendererStyle& style) {
   return ToColorRef(style.focused_border_color());
+}
+
+void DrawSumiSelectedRow(HDC dc, CRect row, const RendererStyle& style,
+                          uint32_t dpi) {
+  row.DeflateRect(::MulDiv(kSumiSelectionInsetDip, dpi, 96),
+                  ::MulDiv(2, dpi, 96));
+  if (row.IsRectEmpty()) {
+    return;
+  }
+  const int diameter = 2 * GetRendererWindowCornerRadiusInPixels(
+      kSumiSelectionRadiusDip, dpi, row.Width(), row.Height());
+  const auto pen = wil::SelectObject(
+      dc, static_cast<HPEN>(::GetStockObject(NULL_PEN)));
+  const auto brush = wil::SelectObject(
+      dc, static_cast<HBRUSH>(::GetStockObject(DC_BRUSH)));
+  ::SetDCBrushColor(dc, GetSelectedRowBackgroundColor(style));
+  ::RoundRect(dc, row.left, row.top, row.right, row.bottom, diameter, diameter);
+
+  const int accent_height = std::max(1, 3 * row.Height() / 5);
+  const int accent_width =
+      std::min({std::max(1, ::MulDiv(kSumiSelectionAccentWidthDip, dpi, 96)),
+                row.Width(), accent_height});
+  const int top = row.top + (row.Height() - accent_height) / 2;
+  ::SetDCBrushColor(dc, GetSelectedRowFrameColor(style));
+  ::RoundRect(dc, row.left, top, row.left + accent_width, top + accent_height,
+              accent_width, accent_width);
 }
 
 COLORREF GetIndicatorBackgroundColor(const RendererStyle& style) {
@@ -299,6 +335,7 @@ std::wstring GetDisplayStringByColumn(
   return display_string;
 }
 
+#if !defined(SUMI_IME_PREVIEW)
 // Loads a DIB from a Win32 resource in the specified module and returns its
 // handle.  This function will fail if you try to load a top-down bitmap in
 // Windows XP.
@@ -312,6 +349,7 @@ HBITMAP LoadBitmapFromResource(HMODULE module, int resource_id) {
       ::LoadImage(module, MAKEINTRESOURCE(resource_id), IMAGE_BITMAP, 0, 0,
                   LR_CREATEDIBSECTION));
 }
+#endif
 
 void FillSolidRect(HDC dc, const RECT* rect, COLORREF color) {
   COLORREF old_color = ::SetBkColor(dc, color);
@@ -561,6 +599,7 @@ CandidateWindow::~CandidateWindow() = default;
 
 void CandidateWindow::UpdateDpiDependentResources() {
   const double scale_factor = GetDPIScalingFactor(dpi_);
+#if !defined(SUMI_IME_PREVIEW)
   double image_scale_factor = 1.0;
   if (scale_factor < 1.125) {
     footer_logo_.reset(LoadBitmapFromResource(::GetModuleHandle(nullptr),
@@ -589,6 +628,7 @@ void CandidateWindow::UpdateDpiDependentResources() {
                bm.bmHeight * (scale_factor / image_scale_factor));
     }
   }
+#endif
 
   indicator_width_ = kIndicatorWidthInDefaultDPI * scale_factor;
 }
@@ -623,6 +663,10 @@ void CandidateWindow::EnableOrDisableWindowForWorkaround() {
 void CandidateWindow::OnDestroy() {
   DismissPinPopup();
   ClearBitmapCache();
+  mica_requested_dark_.reset();
+  mica_enabled_ = false;
+  mica_region_radius_ = 0;
+  text_renderer_->SetGrayscaleAntialiasing(false);
   shadow_window_.Destroy();
   // Standalone mozc_renderer.exe uses window destruction to terminate its
   // message loop. Embedded/in-process rendering manages shutdown explicitly,
@@ -648,6 +692,42 @@ void CandidateWindow::OnGetMinMaxInfo(MINMAXINFO* min_max_info) {
 
 bool CandidateWindow::IsVerticalLayout() const {
   return layout_mode_ == LayoutMode::kVertical;
+}
+
+bool CandidateWindow::UsesSumiMainList() const {
+  if (!use_sumi_appearance_ ||
+      candidate_window_->display_type() != commands::MAIN) {
+    return false;
+  }
+  const auto category = candidate_window_->category();
+  return category == commands::SUGGESTION || category == commands::PREDICTION ||
+         category == commands::CONVERSION;
+}
+
+bool CandidateWindow::UsesSumiHorizontalList() const {
+  return UsesSumiMainList() && !IsVerticalLayout();
+}
+
+RendererStyleHandler::RendererStyleType CandidateWindow::GetAppearanceType()
+    const {
+  // Keep the protocol category for navigation and input. Only presentation
+  // takes its palette, metrics and effects from the prediction window.
+  return UsesSumiMainList()
+             ? RendererStyleHandler::RendererStyleType::kSuggestion
+             : RendererStyleHandler::GetRendererStyleTypeForCandidateWindow(
+                   *candidate_window_);
+}
+
+std::wstring CandidateWindow::GetShortcutLabel(size_t index) const {
+  auto label = GetDisplayStringByColumn(candidate_window_->candidate(index),
+                                       COLUMN_SHORTCUT);
+  if (label.empty() && candidate_window_->category() == commands::SUGGESTION &&
+      UsesSumiHorizontalList()) {
+    // Passive suggestions have a visual list number. In an active list,
+    // show only the actual shortcuts (including a user choice of none).
+    label = std::to_wstring(index + 1);
+  }
+  return label;
 }
 
 bool CandidateWindow::IsLayoutReady() const {
@@ -1051,10 +1131,27 @@ void CandidateWindow::OnPaint(HDC dc) {
     return;
   }
 
-  // UpdateLayeredWindow owns the on-screen candidate surface. WM_PAINT only
-  // validates the invalid region and re-presents the cache when necessary.
+  // Both presenters use the same cached drawing. Mica copies the PBGRA
+  // pixels to the window DC; the fallback uses UpdateLayeredWindow.
   wil::unique_hdc_paint paint_dc = wil::BeginPaint(this->m_hWnd);
   if (!cached_bitmap_valid_ && !RenderToBitmapCache()) {
+    return;
+  }
+  if (!EnsureBackdropShape()) {
+    return;
+  }
+  if (mica_enabled_) {
+    if (paint_dc) {
+      wil::unique_hdc source(::CreateCompatibleDC(paint_dc.get()));
+      if (source) {
+        wil::unique_select_object restore(
+            wil::SelectObject(source.get(), cached_bitmap_.get()));
+        // Copy the alpha channel as-is. AlphaBlend onto the window DC
+        // would blend with the previous frame, not with DWM's backdrop.
+        ::BitBlt(paint_dc.get(), 0, 0, cached_bitmap_size_.width,
+                 cached_bitmap_size_.height, source.get(), 0, 0, SRCCOPY);
+      }
+    }
     return;
   }
   PresentCachedBitmapImmediately();
@@ -1106,8 +1203,7 @@ bool CandidateWindow::RenderToBitmapCache() {
   // memory directly so the alpha/border pass observes the completed frame.
   ::GdiFlush();
 
-  const RendererStyleHandler::RendererStyleType style_type =
-      GetRendererStyleType(*candidate_window_);
+  const auto style_type = GetAppearanceType();
   const RendererStyle style = GetCurrentRendererStyle(style_type);
   const int corner_radius = GetRendererWindowCornerRadiusInPixels(
       RendererStyleHandler::GetCandidateWindowCornerRadius(style_type), dpi_,
@@ -1115,9 +1211,14 @@ bool CandidateWindow::RenderToBitmapCache() {
   ApplyRoundedRectAlphaAndBorder(pixels, layout_size.width, layout_size.height,
                                  corner_radius, kWindowBorder,
                                  GetFrameColor(style));
+  if (mica_enabled_) {
+    ApplyRendererBackdropTint(pixels, layout_size.width, layout_size.height,
+                              GetDefaultBackgroundColor(style));
+  }
 
   cached_bitmap_ = std::move(bitmap);
   cached_bitmap_size_ = layout_size;
+  cached_corner_radius_ = corner_radius;
   cached_bitmap_valid_ = true;
   return true;
 }
@@ -1128,15 +1229,43 @@ void CandidateWindow::ClearBitmapCache() {
   cached_bitmap_valid_ = false;
 }
 
+bool CandidateWindow::ShowAt(Point origin, HWND z_order) {
+  if (!cached_bitmap_valid_ ||
+      !SetWindowPos(z_order, origin.x, origin.y, cached_bitmap_size_.width,
+                    cached_bitmap_size_.height, SWP_NOACTIVATE)) {
+    HideWithEffects();
+    return false;
+  }
+  // Keep the inactive state without asking DWM to repaint the non-client
+  // frame over the custom outline after the content is ready.
+  SendMessageW(WM_NCACTIVATE, FALSE, -1);
+  if (!EnsureBackdropShape()) {
+    HideWithEffects();
+    return false;
+  }
+  if (!IsWindowVisible() &&
+      !SetWindowPos(nullptr, 0, 0, 0, 0,
+                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                        SWP_SHOWWINDOW)) {
+    return false;
+  }
+  PresentCachedBitmapImmediately();
+  return true;
+}
+
 void CandidateWindow::PresentCachedBitmapImmediately() {
   if (m_hWnd == nullptr || !::IsWindow(m_hWnd) || !cached_bitmap_valid_ ||
       !cached_bitmap_.is_valid() || cached_bitmap_size_.width <= 0 ||
       cached_bitmap_size_.height <= 0) {
     return;
   }
+  if (mica_enabled_) {
+    ::RedrawWindow(m_hWnd, nullptr, nullptr,
+                   RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE);
+    return;
+  }
 
-  const RendererStyleHandler::RendererStyleType style_type =
-      GetRendererStyleType(*candidate_window_);
+  const auto style_type = GetAppearanceType();
   const RendererStyleHandler::CandidateWindowEffectStyle effect_style =
       RendererStyleHandler::GetCandidateWindowEffectStyle(style_type);
   PresentRendererLayeredWindowBitmap(
@@ -1167,7 +1296,11 @@ void CandidateWindow::DoPaint(HDC dc, bool draw_frame) {
   ::SetBkMode(dc, TRANSPARENT);
 
   DrawBackground(dc);
-  DrawShortcutBackground(dc);
+  if (UsesSumiHorizontalList()) {
+    DrawSumiListHeading(dc);
+  } else {
+    DrawShortcutBackground(dc);
+  }
   DrawSelectedRect(dc);
   DrawCells(dc);
   DrawInformationIcon(dc);
@@ -1193,7 +1326,95 @@ void CandidateWindow::HideWithEffects() {
   }
 }
 
+bool CandidateWindow::EnsureBackdropShape() {
+  if (!mica_enabled_) {
+    return true;
+  }
+  RECT client{};
+  if (!GetClientRect(&client) || client.right != cached_bitmap_size_.width ||
+      client.bottom != cached_bitmap_size_.height) {
+    return false;  // Don't present a frame for an old size during repositioning.
+  }
+  if (UpdateMicaWindowRegion(cached_bitmap_size_, cached_corner_radius_)) {
+    return true;
+  }
+  // The backdrop is rectangular unless Windows accepts the shape. The
+  // layered presenter instead takes the same outline from the bitmap alpha.
+  ConfigureRendererMicaBackdrop(m_hWnd, std::nullopt);
+  UpdateMicaWindowRegion(Size(), 0);
+  mica_enabled_ = false;
+  text_renderer_->SetGrayscaleAntialiasing(false);
+  return RenderToBitmapCache();
+}
+
+bool CandidateWindow::UpdateMicaWindowRegion(Size size, int radius) {
+  RECT applied{};
+  const int region_type = ::GetWindowRgnBox(m_hWnd, &applied);
+  if (radius == mica_region_radius_ &&
+      (radius == 0
+           ? region_type == ERROR
+           : (region_type == COMPLEXREGION ||
+              (radius == 1 && region_type == SIMPLEREGION)) &&
+                 size.width == mica_region_size_.width &&
+                 size.height == mica_region_size_.height)) {
+    return true;
+  }
+  // A frameless IME popup can ignore DWM's rounding hint. Clip the HWND,
+  // not just the bitmap, so the Mica material respects the same outline.
+  HRGN rounded = nullptr;
+  if (radius > 0) {
+    rounded = ::CreateRoundRectRgn(0, 0, size.width, size.height, 2 * radius,
+                                  2 * radius);
+    if (rounded == nullptr) {
+      return false;
+    }
+  }
+  if (!::SetWindowRgn(m_hWnd, rounded, FALSE)) {
+    if (rounded != nullptr) {
+      ::DeleteObject(rounded);
+    }
+    return false;
+  }
+  // On success, Windows owns the region. The layered bitmap already has
+  // antialiased corners, so it must not keep this clip.
+  mica_region_radius_ = radius;
+  mica_region_size_ = size;
+  return true;
+}
+
+void CandidateWindow::RefreshMicaBackdrop(bool settings_changed) {
+  if (!use_sumi_appearance_) {
+    return;
+  }
+  const auto type = GetAppearanceType();
+  const auto effects = RendererStyleHandler::GetCandidateWindowEffectStyle(type);
+  // Match the resolved candidate palette, including an explicit per-window
+  // theme override. A custom palette follows the brightness of its canvas.
+  const std::optional<bool> request =
+      effects.opacity_percent == 100
+          ? std::optional(UsesDarkBackdrop(
+                GetDefaultBackgroundColor(GetCurrentRendererStyle(type))))
+          : std::nullopt;
+  if (request == mica_requested_dark_ && !settings_changed) {
+    return;
+  }
+  mica_requested_dark_ = request;
+  const bool enabled = ConfigureRendererMicaBackdrop(m_hWnd, request);
+  if (!enabled) {
+    UpdateMicaWindowRegion(Size(), 0);
+  }
+  if (enabled != mica_enabled_) {
+    mica_enabled_ = enabled;
+    text_renderer_->SetGrayscaleAntialiasing(enabled);
+    ClearBitmapCache();
+    ::InvalidateRect(m_hWnd, nullptr, FALSE);
+  }
+}
+
 void CandidateWindow::OnSettingChange(UINT uFlags, LPCTSTR /*lpszSection*/) {
+  if (uFlags == 0 || uFlags == SPI_SETHIGHCONTRAST) {
+    RefreshMicaBackdrop(/*settings_changed=*/true);
+  }
   // Since TextRenderer uses dialog font to render,
   // we monitor font-related parameters to know when the font style is changed.
   switch (uFlags) {
@@ -1235,9 +1456,9 @@ void CandidateWindow::UpdateLayout(
 
   *candidate_window_ = candidates;
   layout_mode_ = LayoutMode::kHorizontal;
+  RefreshMicaBackdrop(/*settings_changed=*/false);
 
-  const RendererStyleHandler::RendererStyleType style_type =
-      GetRendererStyleType(*candidate_window_);
+  const auto style_type = GetAppearanceType();
   const RendererStyle layout_style = GetCurrentScaledRendererStyle(style_type,
                                                                    dpi_);
 
@@ -1282,6 +1503,7 @@ void CandidateWindow::UpdateLayout(
     table_layout_->SetVScrollBar(std::max(1, scrollbar_width));
   }
 
+  const bool use_sumi_list = UsesSumiHorizontalList();
   if (candidate_window_->has_footer()) {
     Size footer_size(0, 0);
 
@@ -1307,7 +1529,7 @@ void CandidateWindow::UpdateLayout(
     }
 
     // Calculate the size to display a index string.
-    if (candidate_window_->footer().index_visible()) {
+    if (!use_sumi_list && candidate_window_->footer().index_visible()) {
       const std::wstring index_guide_string =
           mozc::win32::Utf8ToWide(GetIndexGuideString(*candidate_window_));
       const Size index_guide_size = text_renderer_->MeasureString(
@@ -1318,7 +1540,7 @@ void CandidateWindow::UpdateLayout(
     }
 
     // Calculate the size to display a Footer logo.
-    if (footer_logo_.is_valid()) {
+    if (!use_sumi_list && footer_logo_.is_valid()) {
       if (candidate_window_->footer().logo_visible()) {
         footer_size.width += footer_logo_display_size_.width;
         footer_size.height =
@@ -1345,15 +1567,34 @@ void CandidateWindow::UpdateLayout(
     }
 
     if (footer_size.height > 0) {
-      // Add separator height only when footer content actually exists.
-      footer_size.height += kFooterSeparatorHeight;
+      if (!use_sumi_list) {
+        footer_size.height += kFooterSeparatorHeight;
+      } else {
+        footer_size.width += 2 * ::MulDiv(kSumiListHeaderInsetDip, dpi_, 96);
+        footer_size.height += ::MulDiv(kSumiListHeaderPaddingDip, dpi_, 96);
+      }
       table_layout_->EnsureFooterSize(footer_size);
     }
   }
 
-  const int row_rect_padding = layout_style.has_row_rect_padding()
-                                   ? layout_style.row_rect_padding()
-                                   : kRowRectPadding;
+  int row_rect_padding = layout_style.has_row_rect_padding()
+                             ? layout_style.row_rect_padding()
+                             : kRowRectPadding;
+  if (use_sumi_list) {
+    const int inset = ::MulDiv(kSumiListHeaderInsetDip, dpi_, 96);
+    const int header_padding = ::MulDiv(kSumiListHeaderPaddingDip, dpi_, 96);
+    const Size title = text_renderer_->MeasureString(
+        TextRenderer::FONTSET_FOOTER_LABEL, kSumiListHeading);
+    const Size counter = text_renderer_->MeasureString(
+        TextRenderer::FONTSET_FOOTER_INDEX,
+        mozc::win32::Utf8ToWide(GetIndexGuideString(*candidate_window_)));
+    table_layout_->EnsureHeaderSize(
+        Size(std::max(::MulDiv(kSumiListMinimumWidthDip, dpi_, 96),
+                      title.width + counter.width + 3 * inset),
+             title.height + 2 * header_padding));
+    row_rect_padding = std::max(
+        row_rect_padding, ::MulDiv(kSumiListRowPaddingDip, dpi_, 96));
+  }
   table_layout_->SetRowRectPadding(std::max(0, row_rect_padding));
 
   // put a padding in COLUMN_GAP1.
@@ -1368,8 +1609,7 @@ void CandidateWindow::UpdateLayout(
   for (size_t i = 0; i < candidate_window_->candidate_size(); ++i) {
     const commands::CandidateWindow::Candidate& candidate =
         candidate_window_->candidate(i);
-    const std::wstring shortcut =
-        GetDisplayStringByColumn(candidate, COLUMN_SHORTCUT);
+    const std::wstring shortcut = GetShortcutLabel(i);
     const std::wstring description =
         GetDisplayStringByColumn(candidate, COLUMN_DESCRIPTION);
     const std::wstring candidate_string =
@@ -1422,8 +1662,7 @@ void CandidateWindow::UpdateEffectWindows() {
   if (m_hWnd == nullptr || !::IsWindow(m_hWnd)) {
     return;
   }
-  const RendererStyleHandler::RendererStyleType style_type =
-      GetRendererStyleType(*candidate_window_);
+  const auto style_type = GetAppearanceType();
   const RendererStyleHandler::CandidateWindowEffectStyle effect_style =
       RendererStyleHandler::GetCandidateWindowEffectStyle(style_type);
   RECT window_rect = {};
@@ -1543,12 +1782,33 @@ void CandidateWindow::DrawCells(HDC dc) {
     for (size_t i = 0; i < candidate_window_->candidate_size(); ++i) {
       const commands::CandidateWindow::Candidate& candidate =
           candidate_window_->candidate(i);
-      const std::wstring display_string =
-          GetDisplayStringByColumn(candidate, column_type);
+      const std::wstring display_string = column_type == COLUMN_SHORTCUT
+          ? GetShortcutLabel(i)
+          : GetDisplayStringByColumn(candidate, column_type);
       const Rect text_rect = table_layout_->GetCellRect(i, column_type);
       display_list.push_back(TextRenderingInfo(display_string, text_rect));
     }
     text_renderer_->RenderTextList(dc, display_list, font_type);
+  }
+}
+
+void CandidateWindow::DrawSumiListHeading(HDC dc) {
+  const auto rect = table_layout_->GetHeaderRect();
+  const int x = ::MulDiv(kSumiListHeaderInsetDip, dpi_, 96);
+  const int y = ::MulDiv(kSumiListHeaderPaddingDip, dpi_, 96);
+  const Rect line(rect.Left() + x, rect.Top() + y, rect.Width() - 2 * x,
+                  rect.Height() - 2 * y);
+  text_renderer_->RenderText(dc, kSumiListHeading, line,
+                            TextRenderer::FONTSET_FOOTER_LABEL);
+  const auto guide =
+      mozc::win32::Utf8ToWide(GetIndexGuideString(*candidate_window_));
+  if (!guide.empty()) {
+    // The selected candidate and page count don't need the old footer strip.
+    const int width = text_renderer_->MeasureString(
+        TextRenderer::FONTSET_FOOTER_INDEX, guide).width;
+    text_renderer_->RenderText(
+        dc, guide, Rect(line.Right() - width, rect.Top(), width, rect.Height()),
+        TextRenderer::FONTSET_FOOTER_INDEX);
   }
 }
 
@@ -1566,8 +1826,7 @@ void CandidateWindow::DrawVScrollBar(HDC dc) {
     const int end_index =
         candidate_window_->candidate(candidates_in_page - 1).index();
 
-    const auto style = GetCurrentRendererStyle(
-        GetRendererStyleType(*candidate_window_));
+    const auto style = GetCurrentRendererStyle(GetAppearanceType());
     const CRect background_crect = ToCRect(vscroll_rect);
     FillSolidRect(dc, &background_crect, GetIndicatorBackgroundColor(style));
 
@@ -1596,8 +1855,7 @@ void CandidateWindow::DrawShortcutBackground(HDC dc) {
       const int width = shortcut_colmun_rect.Right() - row_rect.Left();
       shortcut_colmun_rect.origin.x = row_rect.Left();
       shortcut_colmun_rect.size.width = width;
-      const auto style = GetCurrentRendererStyle(
-        GetRendererStyleType(*candidate_window_));
+      const auto style = GetCurrentRendererStyle(GetAppearanceType());
       const CRect shortcut_colmun_crect = ToCRect(shortcut_colmun_rect);
       FillSolidRect(dc, &shortcut_colmun_crect,
                     GetShortcutBackgroundColor(style));
@@ -1610,9 +1868,24 @@ void CandidateWindow::DrawFooter(HDC dc) {
   if (!candidate_window_->has_footer() || footer_rect.IsRectEmpty()) {
     return;
   }
+  if (UsesSumiHorizontalList()) {
+    // Keep actionable hints without painting the legacy footer band.
+    const auto& footer = candidate_window_->footer();
+    const int inset = ::MulDiv(kSumiListHeaderInsetDip, dpi_, 96);
+    const Rect hint(footer_rect.Left() + inset, footer_rect.Top(),
+                   footer_rect.Width() - 2 * inset, footer_rect.Height());
+    if (footer.has_label() && ShouldRenderFooterText(footer.label())) {
+      text_renderer_->RenderText(dc, mozc::win32::Utf8ToWide(footer.label()),
+                                 hint, TextRenderer::FONTSET_FOOTER_LABEL);
+    } else if (footer.has_sub_label() &&
+               ShouldRenderFooterText(footer.sub_label())) {
+      text_renderer_->RenderText(dc, mozc::win32::Utf8ToWide(footer.sub_label()),
+                                 hint, TextRenderer::FONTSET_FOOTER_SUBLABEL);
+    }
+    return;
+  }
 
-  const auto style = GetCurrentRendererStyle(
-        GetRendererStyleType(*candidate_window_));
+  const auto style = GetCurrentRendererStyle(GetAppearanceType());
 
   const COLORREF kFooterSeparatorColors[kFooterSeparatorHeight] = {
     GetFooterBorderColor(style)};
@@ -1707,10 +1980,13 @@ void CandidateWindow::DrawSelectedRect(HDC dc) {
 
   if (0 <= focused_array_index &&
       focused_array_index < candidate_window_->candidate_size()) {
-    (void)candidate_window_->candidate(focused_array_index);
-
-    const auto style = GetCurrentRendererStyle(
-        GetRendererStyleType(*candidate_window_));
+    const auto style_type = GetAppearanceType();
+    const auto style = GetCurrentRendererStyle(style_type);
+    if (UsesSumiHorizontalList()) {
+      DrawSumiSelectedRow(dc, ToCRect(GetCandidateRect(focused_array_index)),
+                          style, dpi_);
+      return;
+    }
 
     CRect selected_rect;
     int radius = 0;
@@ -1724,8 +2000,7 @@ void CandidateWindow::DrawSelectedRect(HDC dc) {
       selected_rect = ToCRect(GetCandidateRect(focused_array_index));
       selected_rect.DeflateRect(4, 1);
       radius = GetRendererWindowCornerRadiusInPixels(
-          RendererStyleHandler::GetCandidateWindowCornerRadius(
-              GetRendererStyleType(*candidate_window_)),
+          RendererStyleHandler::GetCandidateWindowCornerRadius(style_type),
           dpi_, selected_rect.Width(), selected_rect.Height());
     }
 
@@ -1763,8 +2038,7 @@ void CandidateWindow::DrawInformationIcon(HDC dc) {
         rect.top += (2.0 * scale_factor);
         rect.bottom -= (2.0 * scale_factor);
       }
-      const auto style = GetCurrentRendererStyle(
-          GetRendererStyleType(*candidate_window_));
+      const auto style = GetCurrentRendererStyle(GetAppearanceType());
 
       FillSolidRect(dc, &rect, GetIndicatorColor(style));
       ::SetDCBrushColor(dc, GetIndicatorColor(style));
@@ -1774,22 +2048,20 @@ void CandidateWindow::DrawInformationIcon(HDC dc) {
 }
 
 void CandidateWindow::DrawBackground(HDC dc) {
-  const auto style = GetCurrentRendererStyle(
-        GetRendererStyleType(*candidate_window_));
+  const auto style = GetCurrentRendererStyle(GetAppearanceType());
   const Rect client_rect(Point(0, 0), GetLayoutSize());
   const CRect client_crect = ToCRect(client_rect);
   FillSolidRect(dc, &client_crect, GetDefaultBackgroundColor(style));
 }
 
 void CandidateWindow::DrawFrame(HDC dc) {
-  const auto style = GetCurrentRendererStyle(
-        GetRendererStyleType(*candidate_window_));
+  const auto style_type = GetAppearanceType();
+  const auto style = GetCurrentRendererStyle(style_type);
   const Rect client_rect(Point(0, 0), GetLayoutSize());
   const CRect client_crect = ToCRect(client_rect);
 
   const int radius = GetRendererWindowCornerRadiusInPixels(
-      RendererStyleHandler::GetCandidateWindowCornerRadius(
-          GetRendererStyleType(*candidate_window_)),
+      RendererStyleHandler::GetCandidateWindowCornerRadius(style_type),
       dpi_, client_crect.Width(), client_crect.Height());
 
   wil::unique_select_object prev_pen =

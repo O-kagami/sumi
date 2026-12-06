@@ -47,6 +47,7 @@ class TipLangBarCallback : public IUnknown {
     kHalfAlphanumeric = 13,
     kFullAlphanumeric = 14,
     kHalfKatakana = 15,
+    kHalfAlphanumericGroup = 16,
 
     // Tool menu
     kProperty = 20,
@@ -63,6 +64,8 @@ class TipLangBarCallback : public IUnknown {
 
   virtual ~TipLangBarCallback() = default;
 
+  // Menu availability is separate from the current mode and its icon.
+  virtual bool CanSelectMenuItem(ItemId) const { return true; }
   virtual STDMETHODIMP OnMenuSelect(ItemId menu_id) = 0;
   virtual STDMETHODIMP OnItemClick(const wchar_t* description) = 0;
 };

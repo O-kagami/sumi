@@ -71,9 +71,11 @@ filegroup(
         "dictionary07.txt",
         "dictionary08.txt",
         "dictionary09.txt",
-        "//data/dictionary_koyasi:mozcdic_ut_daily_local",
         "//dictionary:zip_code_data",
-    ],
+    ] + select({
+        "//:sumi_ime_preview": [],
+        "//conditions:default": ["//data/dictionary_koyasi:mozcdic_ut_daily_local"],
+    }),
     visibility = ["//visibility:private"],
 )
 

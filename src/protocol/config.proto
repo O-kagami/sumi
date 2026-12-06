@@ -35,6 +35,65 @@ package mozc.config;
 option java_outer_classname = "ProtoConfig";
 option java_package = "org.mozc.android.inputmethod.japanese.protobuf";
 
+// A settings edit, applied only to the revision read by the caller. Ordinary
+// edits can only change validated settings fields. A complete Config is
+// accepted only by the explicit settings-backup restore operation.
+message ConfigPatch {
+  enum Status {
+    UNAVAILABLE = 0;  // No valid reply from a server supporting this API.
+    SAVED = 1;
+    CONFLICT = 2;
+    WRITE_FAILED = 3;
+    INVALID_PATCH = 4;
+  }
+
+  optional fixed64 expected_revision = 1 [jstype = JS_STRING];
+
+  message SumiSettings {
+    optional bool use_live_conversion = 1;
+    optional Config.WindowsImeModeFont windows_ime_mode_font = 2;
+    optional uint32 windows_ime_mode_size_percent = 3;
+    optional bool use_mode_indicator = 4;
+    optional uint32 sumi_enabled_input_modes = 5;
+    optional uint32 windows_ime_mode_font_weight = 6;
+    optional int32 sumi_candidate_font_id = 7;  // -1: system default.
+    optional uint32 sumi_candidate_font_weight = 8;
+    optional bool sumi_show_unconverted_underline = 9;
+    optional bool sumi_bold_converted_underline = 10;
+    optional bool sumi_show_preedit_underlines = 11;
+    optional bool sumi_bold_hiragana_underline = 12;
+    optional bool sumi_dashed_hiragana_underline = 13;
+    optional bool sumi_emphasize_conversion_target = 14;
+    optional bool sumi_half_width_digits = 15;
+    optional bool sumi_half_width_symbols = 16;
+    optional uint32 sumi_hiragana_underline_level = 17;
+    optional uint32 sumi_other_underline_level = 18;
+  }
+  oneof change {
+    bool use_live_conversion = 2;
+    // Keep multi-field edits separate so old servers reject them instead of
+    // silently saving only the fields they know about.
+    SumiSettings sumi_settings = 3;
+    // A size edit must not be partially applied by a V2 server.
+    SumiSettings sumi_settings_with_mode_size = 4;
+    // Older servers must reject edits to the popup and allowed input modes,
+    // even if the same edit contains values they recognize.
+    SumiSettings sumi_windows_settings = 5;
+    // Prevent older servers from partially applying a family/weight change.
+    SumiSettings sumi_settings_with_fonts = 6;
+    // Prevent older servers from partially applying an underline change.
+    SumiSettings sumi_settings_with_underlines = 7;
+    Config sumi_restore_config = 8;
+    // Older servers must not accept only part of an edit with the master switch.
+    SumiSettings sumi_settings_with_underline_visibility = 9;
+    // Older servers must not partially apply a script-specific underline edit.
+    SumiSettings sumi_settings_with_script_underlines = 10;
+    SumiSettings sumi_settings_with_underline_styles = 11;
+    SumiSettings sumi_settings_with_input_width = 12;
+    SumiSettings sumi_settings_with_underline_levels = 13;
+  }
+}
+
 message GeneralConfig {
   //////////////////////////////////////////////////////////////
   //
@@ -805,6 +864,42 @@ message Config {
   }
   optional WindowsImeIconStyle windows_ime_icon_style = 163
       [default = WINDOWS_IME_ICON_DEFAULT];
+
+  // Font for Sumi's taskbar mode glyphs. The brand and disabled icons do not
+  // use it. The first five families are from Windows; the others are bundled.
+  enum WindowsImeModeFont {
+    WINDOWS_IME_MODE_FONT_YU_GOTHIC = 0;
+    WINDOWS_IME_MODE_FONT_MEIRYO = 1;
+    WINDOWS_IME_MODE_FONT_YU_MINCHO = 2;
+    WINDOWS_IME_MODE_FONT_MS_GOTHIC = 3;
+    WINDOWS_IME_MODE_FONT_YU_GOTHIC_UI = 4;
+    WINDOWS_IME_MODE_FONT_ZEN_KAKU_GOTHIC_NEW = 5;
+    WINDOWS_IME_MODE_FONT_ZEN_KAKU_GOTHIC_ANTIQUE = 6;
+    WINDOWS_IME_MODE_FONT_BIZ_UD_GOTHIC = 7;
+  }
+  optional WindowsImeModeFont windows_ime_mode_font = 1057
+      [default = WINDOWS_IME_MODE_FONT_YU_GOTHIC];
+  // Relative glyph size. The taskbar's DPI still determines the icon bounds.
+  optional uint32 windows_ime_mode_size_percent = 1058 [default = 100];
+  // One bit per CompositionMode, from direct input to half-width katakana.
+  // At least one of the five IME-on modes must be enabled.
+  optional uint32 sumi_enabled_input_modes = 1059 [default = 63];
+  // OpenType weight (100–900), or 0 to preserve the family's default.
+  optional uint32 windows_ime_mode_font_weight = 1065 [default = 0];
+  // Keep the legacy field names and numbers for settings and backups.
+  // These now control hiragana visibility and non-hiragana boldness.
+  optional bool sumi_show_unconverted_underline = 1066 [default = true];
+  optional bool sumi_bold_converted_underline = 1067 [default = true];
+  optional bool sumi_show_preedit_underlines = 1068 [default = true];
+  optional bool sumi_bold_hiragana_underline = 1069 [default = false];
+  optional bool sumi_dashed_hiragana_underline = 1070 [default = false];
+  optional bool sumi_emphasize_conversion_target = 1071 [default = true];
+  // When disabled, defer to character_form_rules and the existing history.
+  optional bool sumi_half_width_digits = 1072 [default = false];
+  optional bool sumi_half_width_symbols = 1073 [default = false];
+  // 1–10. If absent, use the corresponding old thin/bold setting.
+  optional uint32 sumi_hiragana_underline_level = 1074;
+  optional uint32 sumi_other_underline_level = 1075;
 
   // Independent conversion status overlay, shared by Windows and macOS.
   // Field numbers are Mozkey-specific and must never be reused.

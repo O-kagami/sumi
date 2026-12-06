@@ -3,10 +3,17 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
 #include "testing/gunit.h"
+
+#if defined(SUMI_IME_PREVIEW)
+#include "config/sumi_font_catalog.h"
+#include "protocol/renderer_style.pb.h"
+#include "renderer/renderer_style_handler.h"
+#endif
 
 namespace mozc {
 namespace renderer {
@@ -14,6 +21,73 @@ namespace win32 {
 namespace {
 
 constexpr uint32_t kTestDpi = 96;
+
+#if defined(SUMI_IME_PREVIEW)
+TEST(TextRendererTest, PackagedFontWeightsAppearInCandidateText) {
+  if (!::GetEnvironmentVariableW(L"SUMI_CHECK_PACKAGED_FONTS", nullptr, 0)) {
+    GTEST_SKIP() << "Requires the MSI's fonts directory beside the test EXE.";
+  }
+  struct RestoreStyle {
+    RendererStyle prior;
+    ~RestoreStyle() { RendererStyleHandler::SetRendererStyle(prior); }
+  } restore;
+  ASSERT_TRUE(RendererStyleHandler::GetRendererStyle(&restore.prior));
+  auto renderer = TextRenderer::Create(kTestDpi);
+  ASSERT_NE(renderer, nullptr);
+  constexpr int width = 340;
+  constexpr int height = 64;
+  BITMAPINFO info{};
+  info.bmiHeader.biSize = sizeof(info.bmiHeader);
+  info.bmiHeader.biWidth = width;
+  info.bmiHeader.biHeight = -height;
+  info.bmiHeader.biPlanes = 1;
+  info.bmiHeader.biBitCount = 32;
+  info.bmiHeader.biCompression = BI_RGB;
+  const auto paint = [&] {
+    HDC dc = ::CreateCompatibleDC(nullptr);
+    void* pixels = nullptr;
+    HBITMAP bitmap = ::CreateDIBSection(dc, &info, DIB_RGB_COLORS, &pixels,
+                                        nullptr, 0);
+    std::vector<uint8_t> result;
+    if (dc != nullptr && bitmap != nullptr && pixels != nullptr) {
+      const auto prior = ::SelectObject(dc, bitmap);
+      constexpr size_t bytes = width * height * 4;
+      std::memset(pixels, 0xff, bytes);
+      renderer->RenderText(dc, L"候補 あ ア 日本語 Abc 123",
+                           Rect(0, 0, width, height),
+                           TextRenderer::FONTSET_CANDIDATE);
+      ::GdiFlush();
+      auto* first = static_cast<const uint8_t*>(pixels);
+      result.assign(first, first + bytes);
+      ::SelectObject(dc, prior);
+    }
+    ::DeleteObject(bitmap);
+    ::DeleteDC(dc);
+    return result;
+  };
+  for (int32_t id = config::kSumiLegacyModeFontCount;
+       const auto* family = config::FindSumiFont(id); ++id) {
+    std::set<std::vector<uint8_t>> seen;
+    for (uint32_t weight = 300; weight <= 900; weight += 100) {
+      if (!config::IsSumiTypefaceValid(id, weight)) {
+        continue;
+      }
+      SCOPED_TRACE(::testing::Message() << family->name << ", " << weight);
+      RendererStyle appearance;
+      RendererStyleHandler::GetDefaultRendererStyle(&appearance);
+      appearance.mutable_candidate_style()->set_font_name(family->name);
+      appearance.mutable_candidate_style()->set_font_size(24);
+      appearance.mutable_candidate_style()->set_font_weight(weight);
+      ASSERT_TRUE(RendererStyleHandler::SetRendererStyle(appearance));
+      renderer->OnThemeChanged();
+      EXPECT_TRUE(renderer->SupportsVerticalText(TextRenderer::FONTSET_CANDIDATE));
+      auto raster = paint();
+      ASSERT_FALSE(raster.empty());
+      EXPECT_TRUE(seen.insert(std::move(raster)).second);
+    }
+  }
+}
+#endif
 
 TEST(TextRendererTest, ExistingHorizontalMeasurementRemainsAvailable) {
   std::unique_ptr<TextRenderer> renderer = TextRenderer::Create(kTestDpi);

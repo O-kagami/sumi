@@ -35,11 +35,18 @@
 #include <iterator>
 
 #include "testing/gunit.h"
+#include "win32/tip/tip_display_attributes.h"
 
 namespace mozc {
 namespace win32 {
 namespace tsf {
 namespace {
+
+#if defined(SUMI_IME_PREVIEW)
+constexpr ULONG kNumAttributes = kSumiDisplayAttributeCount;
+#else
+constexpr ULONG kNumAttributes = 4;
+#endif
 
 TEST(TipEnumDisplayAttributesTest, BasicTest) {
   TipEnumDisplayAttributes enum_display_attribute;
@@ -65,19 +72,28 @@ TEST(TipEnumDisplayAttributesTest, BasicTest) {
 TEST(TipEnumDisplayAttributesTest, NextTest) {
   TipEnumDisplayAttributes enum_display_attribute;
 
-  ITfDisplayAttributeInfo* infolist[5] = {};
+  ITfDisplayAttributeInfo* infolist[kNumAttributes + 1] = {};
 
   ULONG fetched = 0;
   const HRESULT result =
       enum_display_attribute.Next(std::size(infolist), infolist, &fetched);
   EXPECT_EQ(result, S_FALSE);
-  EXPECT_EQ(fetched, 4);
+  EXPECT_EQ(fetched, kNumAttributes);
 
-  EXPECT_NE(infolist[0], nullptr);
-  EXPECT_NE(infolist[1], nullptr);
-  EXPECT_NE(infolist[2], nullptr);
-  EXPECT_NE(infolist[3], nullptr);
-  EXPECT_EQ(infolist[4], nullptr);
+  for (ULONG i = 0; i < kNumAttributes; ++i) {
+    EXPECT_NE(infolist[i], nullptr);
+#if defined(SUMI_IME_PREVIEW)
+    if (infolist[i] != nullptr) {
+      GUID guid{};
+      EXPECT_EQ(infolist[i]->GetGUID(&guid), S_OK);
+      EXPECT_TRUE(::IsEqualGUID(guid, GetSumiDisplayAttributeGuid(i)));
+      for (ULONG j = 0; j < i; ++j) {
+        EXPECT_FALSE(::IsEqualGUID(guid, GetSumiDisplayAttributeGuid(j)));
+      }
+    }
+#endif
+  }
+  EXPECT_EQ(infolist[kNumAttributes], nullptr);
 
   // Clean up.
   for (auto& i : infolist) {
@@ -92,7 +108,7 @@ TEST(TipEnumDisplayAttributesTest, SkipContract) {
   TipEnumDisplayAttributes enum_display_attribute;
 
   EXPECT_EQ(enum_display_attribute.Skip(0), S_OK);
-  EXPECT_EQ(enum_display_attribute.Skip(2), S_OK);
+  EXPECT_EQ(enum_display_attribute.Skip(kNumAttributes - 2), S_OK);
 
   wil::com_ptr_nothrow<ITfDisplayAttributeInfo> info;
   ULONG fetched = 0;
@@ -113,13 +129,13 @@ TEST(TipEnumDisplayAttributesTest, SkipContract) {
   EXPECT_EQ(info, nullptr);
 
   ASSERT_EQ(enum_display_attribute.Reset(), S_OK);
-  EXPECT_EQ(enum_display_attribute.Skip(4), S_OK);
+  EXPECT_EQ(enum_display_attribute.Skip(kNumAttributes), S_OK);
   fetched = 0;
   EXPECT_EQ(enum_display_attribute.Next(1, &info, &fetched), S_FALSE);
   EXPECT_EQ(fetched, 0);
 
   ASSERT_EQ(enum_display_attribute.Reset(), S_OK);
-  EXPECT_EQ(enum_display_attribute.Skip(5), S_FALSE);
+  EXPECT_EQ(enum_display_attribute.Skip(kNumAttributes + 1), S_FALSE);
   fetched = 0;
   EXPECT_EQ(enum_display_attribute.Next(1, &info, &fetched), S_FALSE);
   EXPECT_EQ(fetched, 0);

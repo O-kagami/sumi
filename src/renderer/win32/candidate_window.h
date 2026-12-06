@@ -41,12 +41,14 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include "base/const.h"
 #include "base/coordinates.h"
 #include "client/client_interface.h"
 #include "protocol/candidate_window.pb.h"
 #include "protocol/commands.pb.h"
+#include "renderer/renderer_style_handler.h"
 #include "renderer/table_layout.h"
 #include "renderer/win32/text_renderer.h"
 #include "renderer/win32/vertical_candidate_layout.h"
@@ -139,13 +141,11 @@ class CandidateWindow : public ATL::CWindowImpl<CandidateWindow, ATL::CWindow,
   void UpdateLayout(const commands::CandidateWindow& candidate_window,
                     LayoutMode layout_mode);
   void UpdateEffectWindows();
+  void UseSumiAppearance() { use_sumi_appearance_ = true; }
   void SetShadowZOrderAnchor(HWND hwnd) { shadow_z_order_anchor_ = hwnd; }
   HWND GetWindowHandle() const { return m_hWnd; }
-  // Presents the pre-rendered PBGRA candidate surface with per-pixel alpha.
-  // The rounded silhouette and the configured whole-window opacity are both
-  // composed by UpdateLayeredWindow, so this must be used instead of BitBlt or
-  // SetLayeredWindowAttributes for candidate-like windows.
-  void PresentCachedBitmapImmediately();
+  // Position, shape, and present the cached frame in that order.
+  bool ShowAt(Point origin, HWND z_order);
   // Hides both the candidate window and its renderer-owned visual effects.
   // This avoids one-frame shadow remnants when WindowManager suppresses or
   // relocates candidate UI during live-conversion ruby updates.
@@ -167,15 +167,24 @@ class CandidateWindow : public ATL::CWindowImpl<CandidateWindow, ATL::CWindow,
 
   bool RenderToBitmapCache();
   void ClearBitmapCache();
+  void PresentCachedBitmapImmediately();
+  void RefreshMicaBackdrop(bool settings_changed);
+  bool EnsureBackdropShape();
+  bool UpdateMicaWindowRegion(Size size, int radius);
 
   bool IsVerticalLayout() const;
+  bool UsesSumiMainList() const;
+  bool UsesSumiHorizontalList() const;
+  RendererStyleHandler::RendererStyleType GetAppearanceType() const;
   bool IsLayoutReady() const;
+  std::wstring GetShortcutLabel(size_t index) const;
   Rect GetCandidateRect(size_t index) const;
   Rect GetFooterRect() const;
   Size MeasureVerticalFooterSize() const;
   bool TryUpdateVerticalLayout();
 
   void DrawCells(HDC dc);
+  void DrawSumiListHeading(HDC dc);
   void DrawVScrollBar(HDC dc);
   void DrawShortcutBackground(HDC dc);
   void DrawFooter(HDC dc);
@@ -314,7 +323,13 @@ class CandidateWindow : public ATL::CWindowImpl<CandidateWindow, ATL::CWindow,
   LayoutMode layout_mode_;
   wil::unique_hbitmap cached_bitmap_;
   Size cached_bitmap_size_;
+  int cached_corner_radius_ = 0;
   bool cached_bitmap_valid_;
+  bool use_sumi_appearance_ = false;
+  std::optional<bool> mica_requested_dark_;
+  bool mica_enabled_ = false;
+  Size mica_region_size_;
+  int mica_region_radius_ = 0;
   uint32_t dpi_;
   std::unique_ptr<TextRenderer> text_renderer_;
   int indicator_width_;

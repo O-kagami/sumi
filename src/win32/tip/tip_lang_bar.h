@@ -67,6 +67,9 @@ class TipLangBar {
 
   // Re-queries the current Windows theme and refreshes mode icons.
   HRESULT RefreshInputModeIconForThemeChange();
+#if defined(SUMI_IME_PREVIEW)
+  void ReloadModeIconAppearance();
+#endif
 
   // Returns true if this instance is already initialized.
   bool IsInitialized() const;

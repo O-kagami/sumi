@@ -1,0 +1,4 @@
+// Sumi-specific code. See LICENSE-SUMI.md.
+#include "resource.h"
+
+IDI_SUMI_APP ICON "sumi/app.ico"

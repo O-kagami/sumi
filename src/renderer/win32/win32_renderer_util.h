@@ -34,6 +34,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "protocol/renderer_command.pb.h"
@@ -121,9 +122,8 @@ bool PresentRendererLayeredWindowBitmap(HWND hwnd, HBITMAP bitmap, int width,
 
 // Applies whole-window opacity to a conventional (non per-pixel-alpha) window.
 // 100 removes WS_EX_LAYERED again so the opaque path remains the fast path.
-// Per-pixel-alpha renderer windows (Candidate, Ruby, and Infolist) do not use
-// this API: their surfaces remain permanently layered and are presented with
-// UpdateLayeredWindow and SourceConstantAlpha.
+// Per-pixel-alpha renderer windows do not use this API: the layered path uses
+// UpdateLayeredWindow and SourceConstantAlpha, and Mica uses DWM redirection.
 void ApplyRendererWindowOpacity(HWND hwnd, uint32_t opacity_percent);
 
 // Converts an already-rendered opaque BGRA/RGB DIB into a PBGRA surface for
@@ -133,6 +133,51 @@ void ApplyRendererWindowOpacity(HWND hwnd, uint32_t opacity_percent);
 void ApplyRoundedRectAlphaAndBorder(uint32_t* pixels, int width, int height,
                                     int corner_radius, int border_width,
                                     COLORREF border_color);
+
+// Switches a renderer popup from a layered bitmap to a DWM redirection
+// bitmap with Mica. Returns true only when native presentation is available;
+// on failure or when disabled, the popup stays layered.
+// No value disables Mica; otherwise the value selects the material's theme.
+bool ConfigureRendererMicaBackdrop(HWND hwnd, std::optional<bool> dark);
+
+// Removes the known canvas matte from a rendered PBGRA frame so its
+// antialiased edges can blend over Mica instead of retaining the old matte.
+void ApplyRendererBackdropTint(uint32_t* pixels, int width, int height,
+                               COLORREF canvas_color);
+
+class LayoutManager;
+
+// Draw Sumi's measured underlines without redrawing text or taking input.
+class PreeditUnderlineWindow {
+ public:
+  PreeditUnderlineWindow() = default;
+  PreeditUnderlineWindow(const PreeditUnderlineWindow&) = delete;
+  PreeditUnderlineWindow& operator=(const PreeditUnderlineWindow&) = delete;
+  ~PreeditUnderlineWindow();
+  void SetOwner(HWND owner) { owner_ = owner; }
+  void Update(const commands::RendererCommand& command,
+              const LayoutManager& layout);
+  void Hide();
+  void HideAsync();
+  void Destroy();
+
+ private:
+  bool Present(const commands::RendererCommand& command,
+               const LayoutManager& layout);
+  HWND owner_ = nullptr;
+  HWND hwnd_ = nullptr;
+};
+
+RECT GetPreeditUnderlineStroke(RECT bounds, bool bold, bool vertical,
+                               uint32_t dpi);
+
+struct PreeditUnderlineThickness {
+  LONG opaque_pixels;
+  uint8_t edge_alpha;
+};
+
+PreeditUnderlineThickness GetPreeditUnderlineThickness(uint32_t level,
+                                                       uint32_t dpi);
 
 class RendererShadowWindow {
  public:

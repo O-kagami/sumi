@@ -31,6 +31,7 @@
 
 #include <atlbase.h>
 #include <atltypes.h>
+#include <dwmapi.h>
 #include <windows.h>
 
 #include <bit>
@@ -642,6 +643,100 @@ TEST(Win32RendererUtilTest, FallbackAtNonzeroAndNegativeOrigins) {
       EXPECT_DOUBLE_EQ(layout.GetScalingFactor(nullptr), percent / 100.0);
     }
   }
+}
+
+TEST(Win32RendererUtilTest, BackdropTintRemovesMatteFromAntialiasedGlyphs) {
+  uint32_t light[] = {0xfff0f0f0, 0xff000000, 0xff787878, 0x40000000};
+  ApplyRendererBackdropTint(light, 4, 1, RGB(240, 240, 240));
+  EXPECT_EQ(light[0], 0x1c1a1a1a);  // Subtle base tint.
+  EXPECT_EQ(light[1], 0xff000000);  // Ink stays black.
+  EXPECT_EQ(light[2], 0x80000000);  // Half-black, not an opaque gray fringe.
+  EXPECT_EQ(light[3], 0x40000000);  // Existing edge coverage.
+
+  uint32_t dark[] = {0xff1f1f1f, 0xffffffff, 0xff8f8f8f};
+  ApplyRendererBackdropTint(dark, 3, 1, RGB(31, 31, 31));
+  EXPECT_EQ(dark[0], 0x1c030303);
+  EXPECT_EQ(dark[1], 0xffffffff);
+  EXPECT_EQ(dark[2], 0x80808080);  // Half-white, not an opaque dark fringe.
+}
+
+TEST(Win32RendererUtilTest, PreeditUnderlineStaysInsideItsRangeAtDifferentDpis) {
+  const RECT text{-100, 20, -40, 44};
+  const auto horizontal = [&](bool bold, uint32_t dpi) {
+    return ToCRect(
+        GetPreeditUnderlineStroke(text, bold, /*vertical=*/false, dpi));
+  };
+  for (const uint32_t dpi : {96u, 192u}) {
+    EXPECT_EQ(horizontal(false, dpi), CRect(-100, 43, -40, 44));
+    EXPECT_EQ(horizontal(true, dpi), CRect(-100, dpi == 96 ? 41 : 39, -40, 44));
+  }
+  EXPECT_EQ(ToCRect(GetPreeditUnderlineStroke(text, /*bold=*/true,
+                                              /*vertical=*/true, 144)),
+            CRect(-44, 20, -40, 44));
+  EXPECT_EQ(ToCRect(GetPreeditUnderlineStroke(text, /*bold=*/false,
+                                              /*vertical=*/true, 192)),
+            CRect(-41, 20, -40, 44));
+}
+
+TEST(Win32RendererUtilTest, UnderlineLevelsHaveDistinctCoverageAtEveryDpi) {
+  for (const uint32_t dpi : {96u, 120u, 144u, 192u}) {
+    SCOPED_TRACE(dpi);
+    int previous_coverage = 0;
+    for (uint32_t level = 1; level <= 10; ++level) {
+      const auto stroke = GetPreeditUnderlineThickness(level, dpi);
+      const int coverage = 255 * stroke.opaque_pixels + stroke.edge_alpha;
+      EXPECT_GT(coverage, previous_coverage) << level;
+      // Coverage is quantized to 8-bit alpha. Allow a rounding difference
+      // of half a unit plus floating-point error in the test expression.
+      EXPECT_NEAR(coverage, (0.5 + 2.0 * (level - 1) / 9) * dpi / 96 * 255,
+                  0.500001) << level;
+      previous_coverage = coverage;
+    }
+  }
+  const auto thin = GetPreeditUnderlineThickness(1, 192);
+  const auto thick = GetPreeditUnderlineThickness(10, 192);
+  EXPECT_EQ(thin.opaque_pixels, 1);
+  EXPECT_EQ(thick.opaque_pixels, 5);
+  EXPECT_EQ(thin.edge_alpha, 0);
+  EXPECT_EQ(thick.edge_alpha, 0);
+}
+
+TEST(Win32RendererUtilTest, MicaCanReturnToLayeredWithoutChangingActivation) {
+  const HWND hwnd = ::CreateWindowExW(
+      WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"STATIC", L"",
+      WS_POPUP, 0, 0, 80, 40, nullptr, nullptr, ::GetModuleHandle(nullptr),
+      nullptr);
+  const TestWindow window(hwnd);
+  ASSERT_NE(hwnd, nullptr);
+  const LONG_PTR original = ::GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+  EXPECT_FALSE(ConfigureRendererMicaBackdrop(hwnd, std::nullopt));
+  EXPECT_EQ(::GetWindowLongPtrW(hwnd, GWL_EXSTYLE), original);
+  if (!ConfigureRendererMicaBackdrop(hwnd, /*dark=*/false)) {
+    EXPECT_EQ(::GetWindowLongPtrW(hwnd, GWL_EXSTYLE), original);
+    GTEST_SKIP() << "Native backdrop is unavailable on this desktop.";
+  }
+  EXPECT_EQ(::GetWindowLongPtrW(hwnd, GWL_EXSTYLE), original & ~WS_EX_LAYERED);
+  DWM_SYSTEMBACKDROP_TYPE backdrop = DWMSBT_AUTO;
+  ASSERT_EQ(::DwmGetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop,
+                                    sizeof(backdrop)),
+            S_OK);
+  EXPECT_EQ(backdrop, DWMSBT_MAINWINDOW);
+  DWM_WINDOW_CORNER_PREFERENCE corners = DWMWCP_DEFAULT;
+  ASSERT_EQ(::DwmGetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE,
+                                    &corners, sizeof(corners)),
+            S_OK);
+  EXPECT_EQ(corners, DWMWCP_DONOTROUND);
+  BOOL dark = TRUE;
+  ASSERT_EQ(::DwmGetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark,
+                                    sizeof(dark)), S_OK);
+  EXPECT_FALSE(dark);
+  ASSERT_TRUE(ConfigureRendererMicaBackdrop(hwnd, /*dark=*/true));
+  ASSERT_EQ(::DwmGetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark,
+                                    sizeof(dark)), S_OK);
+  EXPECT_TRUE(dark);
+  EXPECT_FALSE(ConfigureRendererMicaBackdrop(hwnd, std::nullopt));
+  EXPECT_EQ(::GetWindowLongPtrW(hwnd, GWL_EXSTYLE), original);
+  EXPECT_FALSE(::IsWindowVisible(hwnd));
 }
 
 TEST(Win32RendererUtilTest, FallbackFailurePreservesInput) {

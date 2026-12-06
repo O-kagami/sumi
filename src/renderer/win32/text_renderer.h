@@ -86,6 +86,9 @@ class TextRenderer {
   virtual void SetRendererStyleType(
       RendererStyleHandler::RendererStyleType style_type) = 0;
 
+  // Use grayscale coverage when compositing text over an unknown background.
+  virtual void SetGrayscaleAntialiasing(bool enabled) = 0;
+
   // Updates font cache.
   virtual void OnThemeChanged() = 0;
 

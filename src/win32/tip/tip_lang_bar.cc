@@ -47,6 +47,10 @@
 #include "win32/tip/tip_lang_bar_menu.h"
 #include "win32/tip/tip_resource.h"
 
+#if defined(SUMI_IME_PREVIEW)
+#include "win32/base/sumi_diagnostic_log.h"
+#endif
+
 namespace mozc {
 namespace win32 {
 namespace tsf {
@@ -108,6 +112,20 @@ constexpr GUID kTipLangBarItem_HelpMenu = {
 
 constexpr bool kShowInTaskbar = true;
 
+#if defined(SUMI_IME_PREVIEW)
+// Keep DIRECT as Windows' pass-through path, not a separate user-facing mode.
+// Conversion and pass-through retain their existing config bits and icons.
+constexpr TipLangBarMenuItem kHalfAsciiGroup = {
+    kTipLangBarItemTypeDefault, TipLangBarCallback::kHalfAlphanumericGroup,
+    IDS_HALF_ALPHANUMERIC, 0, 0, 2};
+constexpr TipLangBarMenuItem kHalfAsciiWithConversion = {
+    kTipLangBarItemTypeDefault, TipLangBarCallback::kHalfAlphanumeric,
+    IDS_SUMI_ASCII_CONVERT, IDI_HALF_ALPHANUMERIC_NT, IDI_HALF_ALPHANUMERIC};
+constexpr TipLangBarMenuItem kHalfAsciiWithoutConversion = {
+    kTipLangBarItemTypeRadioChecked, TipLangBarCallback::kDirect,
+    IDS_SUMI_ASCII_PASSTHROUGH, IDI_DIRECT_NT, IDI_DIRECT};
+#endif
+
 TipLangBarCallback::ItemId GetItemId(DWORD composition_mode) {
   switch (composition_mode) {
     case commands::DIRECT:
@@ -142,6 +160,11 @@ HRESULT TipLangBar::InitLangBar(TipLangBarCallback* text_service) {
   // Keep the instance in |lang_bar_item_mgr_|.
   if (!lang_bar_item_mgr_) {
     result = TF_CreateLangBarItemMgr(lang_bar_item_mgr_.put());
+#if defined(SUMI_IME_PREVIEW)
+    sumi_diagnostics::Record(sumi_diagnostics::Event::kLangBarManager,
+                             SUCCEEDED(result) && !lang_bar_item_mgr_
+                                 ? E_FAIL : result);
+#endif
     if (FAILED(result)) {
       return result;
     }
@@ -166,11 +189,15 @@ HRESULT TipLangBar::InitLangBar(TipLangBarCallback* text_service) {
          IDI_FULL_ALPHANUMERIC},
         {kTipLangBarItemTypeDefault, TipLangBarCallback::kHalfKatakana,
          IDS_HALF_KATAKANA, IDI_HALF_KATAKANA_NT, IDI_HALF_KATAKANA},
+#if defined(SUMI_IME_PREVIEW)
+        kHalfAsciiGroup, kHalfAsciiWithConversion, kHalfAsciiWithoutConversion,
+#else
         {kTipLangBarItemTypeDefault, TipLangBarCallback::kHalfAlphanumeric,
          IDS_HALF_ALPHANUMERIC, IDI_HALF_ALPHANUMERIC_NT,
          IDI_HALF_ALPHANUMERIC},
         {kTipLangBarItemTypeRadioChecked, TipLangBarCallback::kDirect,
          IDS_DIRECT, IDI_DIRECT_NT, IDI_DIRECT},
+#endif
         {kTipLangBarItemTypeSeparator, 0, 0, 0, 0},
         {kTipLangBarItemTypeDefault, TipLangBarCallback::kCancel, IDS_CANCEL, 0,
          0},
@@ -205,22 +232,30 @@ HRESULT TipLangBar::InitLangBar(TipLangBarCallback* text_service) {
          IDI_FULL_ALPHANUMERIC},
         {kTipLangBarItemTypeDefault, TipLangBarCallback::kHalfKatakana,
          IDS_HALF_KATAKANA, IDI_HALF_KATAKANA_NT, IDI_HALF_KATAKANA},
+#if defined(SUMI_IME_PREVIEW)
+        kHalfAsciiGroup, kHalfAsciiWithConversion, kHalfAsciiWithoutConversion,
+#else
         {kTipLangBarItemTypeDefault, TipLangBarCallback::kHalfAlphanumeric,
          IDS_HALF_ALPHANUMERIC, IDI_HALF_ALPHANUMERIC_NT,
          IDI_HALF_ALPHANUMERIC},
         {kTipLangBarItemTypeDefault, TipLangBarCallback::kDirect, IDS_DIRECT,
          IDI_DIRECT_NT, IDI_DIRECT},
+#endif
         {kTipLangBarItemTypeSeparator, 0, 0, 0, 0},
+#if !defined(SUMI_IME_PREVIEW)
         {kTipLangBarItemTypeDefault, TipLangBarCallback::kDictionary,
          IDS_DICTIONARY, IDI_DICTIONARY_NT, IDI_DICTIONARY},
         {kTipLangBarItemTypeDefault, TipLangBarCallback::kWordRegister,
          IDS_WORD_REGISTER, IDI_DICTIONARY_NT, IDI_DICTIONARY},
+#endif
         {kTipLangBarItemTypeDefault, TipLangBarCallback::kProperty,
          IDS_PROPERTY, IDI_PROPERTY_NT, IDI_PROPERTY},
+#if !defined(SUMI_IME_PREVIEW)
         {kTipLangBarItemTypeSeparator, 0, 0, 0, 0},
         {kTipLangBarItemTypeDefault, TipLangBarCallback::kAbout, IDS_ABOUT, 0,
          0},
         {kTipLangBarItemTypeDefault, TipLangBarCallback::kHelp, IDS_HELP, 0, 0},
+#endif
     };
 
     constexpr bool kNonMenuButton = false;
@@ -233,10 +268,16 @@ HRESULT TipLangBar::InitLangBar(TipLangBarCallback* text_service) {
     result = input_mode_menu->Init(TipDllModule::module_handle(),
                                    IDS_WIN8_TRAY_ITEM, kInputMenu,
                                    std::size(kInputMenu), kInputMenuDisabled);
+#if defined(SUMI_IME_PREVIEW)
+    sumi_diagnostics::Record(sumi_diagnostics::Event::kModeButtonInit, result);
+#endif
     if (FAILED(result)) {
       return result;
     }
     result = lang_bar_item_mgr_->AddItem(input_mode_menu.get());
+#if defined(SUMI_IME_PREVIEW)
+    sumi_diagnostics::Record(sumi_diagnostics::Event::kModeButtonAdd, result);
+#endif
     input_mode_button_for_win8_ = std::move(input_mode_menu);
   }
 
@@ -244,11 +285,13 @@ HRESULT TipLangBar::InitLangBar(TipLangBarCallback* text_service) {
     // Add the "Tool" button.
     // TODO(yukawa): Make an Icon for kWordRegister.
     const TipLangBarMenuItem kToolMenu[] = {
+#if !defined(SUMI_IME_PREVIEW)
         {kTipLangBarItemTypeDefault, TipLangBarCallback::kDictionary,
          IDS_DICTIONARY, IDI_DICTIONARY_NT, IDI_DICTIONARY},
         {kTipLangBarItemTypeDefault, TipLangBarCallback::kWordRegister,
          IDS_WORD_REGISTER, IDI_DICTIONARY_NT,
          IDI_DICTIONARY},  // Use Dictionary icon temporarily
+#endif
         {kTipLangBarItemTypeDefault, TipLangBarCallback::kProperty,
          IDS_PROPERTY, IDI_PROPERTY_NT, IDI_PROPERTY},
         {kTipLangBarItemTypeSeparator, 0, 0, 0, 0},
@@ -377,6 +420,14 @@ HRESULT TipLangBar::RefreshInputModeIconForThemeChange() {
   }
   return S_OK;
 }
+
+#if defined(SUMI_IME_PREVIEW)
+void TipLangBar::ReloadModeIconAppearance() {
+  if (input_mode_button_for_win8_) {
+    input_mode_button_for_win8_->ReloadModeIconAppearance();
+  }
+}
+#endif
 
 bool TipLangBar::IsInitialized() const {
   return input_button_menu_ || input_mode_button_for_win8_;

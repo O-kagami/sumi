@@ -39,6 +39,7 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -52,6 +53,9 @@
 #include "win32/base/conversion_mode_util.h"
 #include "win32/base/input_state.h"
 #include "win32/base/string_util.h"
+#if defined(SUMI_IME_PREVIEW)
+#include "win32/tip/sumi_preedit_underlines.h"
+#endif
 #include "win32/tip/tip_composition_util.h"
 #include "win32/tip/tip_display_attributes.h"
 #include "win32/tip/tip_edit_session.h"
@@ -748,6 +752,13 @@ HRESULT UpdateComposition(TipTextService* text_service, ITfContext* context,
                           wil::com_ptr_nothrow<ITfComposition> composition,
                           TfEditCookie write_cookie, const Output& output) {
   HRESULT result = S_OK;
+#if defined(SUMI_IME_PREVIEW)
+  TipPrivateContext* const private_context =
+      text_service->GetPrivateContext(context);
+  if (private_context != nullptr) {
+    private_context->sumi_overlay_underline_ranges().clear();
+  }
+#endif
 
   if (!output.has_preedit()) {
     if (composition) {
@@ -843,6 +854,13 @@ HRESULT UpdateComposition(TipTextService* text_service, ITfContext* context,
     return result;
   }
 
+#if defined(SUMI_IME_PREVIEW)
+  // A host can retain the old attribute when SetText replaces or merges
+  // clauses. Start with a clean range before assigning every current clause,
+  // including explicit no-line attributes and ranges drawn by the fallback.
+  display_attribute->Clear(write_cookie, composition_range.get());
+#endif
+
   std::vector<int> segment_starts(preedit.segment_size());
   std::vector<int> segment_ends(preedit.segment_size());
   int offset = 0;
@@ -852,23 +870,8 @@ HRESULT UpdateComposition(TipTextService* text_service, ITfContext* context,
     segment_ends[i] = offset;
   }
 
-  auto apply_display_attribute = [&](const int i) -> HRESULT {
-    const Preedit::Segment& segment = preedit.segment(i);
-    const Preedit::Segment::Annotation& annotation = segment.annotation();
-
-    TfGuidAtom attribute = TF_INVALID_GUIDATOM;
-    if (segment.is_pending_roman()) {
-      attribute = text_service->pending_roman_attribute();
-    } else if (output.zenz_live_correction_applied()) {
-      attribute = text_service->zenz_live_correction_attribute();
-    } else if (annotation == Preedit::Segment::UNDERLINE) {
-      attribute = text_service->input_attribute();
-    } else if (annotation == Preedit::Segment::HIGHLIGHT) {
-      attribute = text_service->converted_attribute();
-    } else {
-      return S_FALSE;
-    }
-
+  const auto apply_display_attribute = [&](TfGuidAtom attribute, LONG start,
+                                            LONG end) -> HRESULT {
     wil::com_ptr_nothrow<ITfRange> segment_range;
     HRESULT hr = composition_range->Clone(&segment_range);
     if (FAILED(hr)) {
@@ -879,13 +882,11 @@ HRESULT UpdateComposition(TipTextService* text_service, ITfContext* context,
       return hr;
     }
     LONG shift = 0;
-    hr = segment_range->ShiftEnd(
-        write_cookie, segment_ends[i], &shift, nullptr);
+    hr = segment_range->ShiftEnd(write_cookie, end, &shift, nullptr);
     if (FAILED(hr)) {
       return hr;
     }
-    hr = segment_range->ShiftStart(
-        write_cookie, segment_starts[i], &shift, nullptr);
+    hr = segment_range->ShiftStart(write_cookie, start, &shift, nullptr);
     if (FAILED(hr)) {
       return hr;
     }
@@ -899,22 +900,110 @@ HRESULT UpdateComposition(TipTextService* text_service, ITfContext* context,
 
   // Pending romaji is the visually time-sensitive range. Assign its display
   // attribute first, before normal preedit ranges or reading properties.
-  for (int i = 0; i < preedit.segment_size(); ++i) {
-    if (!preedit.segment(i).is_pending_roman()) {
-      continue;
+#if defined(SUMI_IME_PREVIEW)
+  const uint32_t fallback_styles = text_service->SumiUnderlineFallbackStyles();
+  const auto config = config::ConfigHandler::GetSharedConfig();
+  wil::com_ptr_nothrow<ITfContextView> underline_view;
+  RECT underline_document{};
+  int underline_budget = kSumiUnderlineGeometryBudget;
+  bool underline_view_probed = false;
+  bool underline_vertical = false;
+  const auto can_use_overlay = [&]() {
+    if (private_context == nullptr || !text_service->AllowsSumiUnderlineOverlay() ||
+        text_service->GetThreadContext()->GetInputModeManager()->IsPrivateInput()) {
+      return false;
     }
-    result = apply_display_attribute(i);
-    if (FAILED(result)) {
-      return result;
+    if (!underline_view_probed) {
+      underline_view_probed = true;
+      HWND host = nullptr;
+      DWORD pid = 0;
+      if (FAILED(context->GetActiveView(&underline_view)) || !underline_view ||
+          FAILED(underline_view->GetWnd(&host)) || !::IsWindowVisible(host) ||
+          !::GetWindowThreadProcessId(host, &pid) ||
+          pid != ::GetCurrentProcessId() ||
+          ::GetAncestor(host, GA_ROOT) !=
+              ::GetAncestor(::GetForegroundWindow(), GA_ROOT) ||
+          FAILED(underline_view->GetScreenExt(&underline_document)) ||
+          ::IsRectEmpty(&underline_document)) {
+        underline_view.reset();
+      } else {
+        auto direction = private_context->composition_writing_direction();
+        if (direction == WritingDirection::kUnknown) {
+          TipRangeUtil::GetWritingDirection(composition_range.get(), write_cookie,
+                                           &direction);
+        }
+        underline_vertical = direction == WritingDirection::kVertical;
+      }
     }
-  }
-  for (int i = 0; i < preedit.segment_size(); ++i) {
-    if (preedit.segment(i).is_pending_roman()) {
-      continue;
-    }
-    result = apply_display_attribute(i);
-    if (FAILED(result)) {
-      return result;
+    return underline_view != nullptr;
+  };
+#endif
+  for (const bool pending : {true, false}) {
+    for (int i = 0; i < preedit.segment_size(); ++i) {
+      const auto& segment = preedit.segment(i);
+      if (segment.is_pending_roman() != pending) {
+        continue;
+      }
+#if defined(SUMI_IME_PREVIEW)
+      const int start = segment_starts[i];
+      const auto text = std::wstring_view(preedit_text).substr(
+          start, segment_ends[i] - start);
+      VisitSumiPreeditRuns(
+          GetSumiPreeditState(output, segment), text,
+          [&](size_t begin, size_t end, SumiPreeditStyle style) {
+            if ((fallback_styles & style.bit()) != 0) {
+              return true;  // The renderer already owns this unresolved style.
+            }
+            const LONG first = start + static_cast<LONG>(begin);
+            const LONG last = start + static_cast<LONG>(end);
+            const size_t overlay_index = SumiOverlayAttributeIndex(style.state);
+            // When the host can't lay out this whole run, keep its standard
+            // TSF underline rather than going blank or covering nearby text.
+            if ((fallback_styles & (uint32_t{1} << overlay_index)) == 0 &&
+                WantsSumiUnderlineOverlay(style, *config) &&
+                can_use_overlay() &&
+                CanPlaceSumiUnderline(
+                    underline_document, underline_vertical, first,
+                    text.substr(begin, end - begin),
+                    [&](LONG from, LONG to) {
+                      return GetPreeditRangeBounds(
+                          underline_view.get(), write_cookie,
+                          composition_range.get(), from, to);
+                    },
+                    underline_budget) &&
+                apply_display_attribute(
+                    text_service->sumi_display_attribute(overlay_index), first,
+                    last) == S_OK) {
+              private_context->sumi_overlay_underline_ranges().emplace_back(
+                  first, last);
+              return true;
+            }
+            apply_display_attribute(
+                text_service->sumi_display_attribute(style.index()), first,
+                last);
+            // A rejected visual property must not interrupt later runs or
+            // the reading and caret updates after SetText().
+            return true;
+          });
+#else
+      TfGuidAtom attribute = TF_INVALID_GUIDATOM;
+      if (pending) {
+        attribute = text_service->pending_roman_attribute();
+      } else if (output.zenz_live_correction_applied()) {
+        attribute = text_service->zenz_live_correction_attribute();
+      } else if (segment.annotation() == Preedit::Segment::UNDERLINE) {
+        attribute = text_service->input_attribute();
+      } else if (segment.annotation() == Preedit::Segment::HIGHLIGHT) {
+        attribute = text_service->converted_attribute();
+      } else {
+        continue;
+      }
+      result = apply_display_attribute(attribute, segment_starts[i],
+                                       segment_ends[i]);
+      if (FAILED(result)) {
+        return result;
+      }
+#endif
     }
   }
 

@@ -147,7 +147,11 @@ std::unique_ptr<ZenzClient> CreateLinuxZenzClientForTest(
 #endif  // __linux__ && !__ANDROID__
 
 std::unique_ptr<ZenzClient> CreateZenzClient() {
-#if defined(__APPLE__) && TARGET_OS_OSX
+#if defined(SUMI_IME_PREVIEW)
+  // The local trial has no separately provisioned Zenz runtime. In
+  // particular, never connect to the scorer owned by the installed Mozkey.
+  return nullptr;
+#elif defined(__APPLE__) && TARGET_OS_OSX
   return std::make_unique<ZenzUnixSocketClient>(
       ::mozc::zenz::GetZenzUnixSocketPath(), &LaunchMacZenzScorer);
 #elif defined(__linux__) && !defined(__ANDROID__)

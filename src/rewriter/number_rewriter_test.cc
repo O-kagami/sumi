@@ -1798,6 +1798,24 @@ TEST_F(NumberRewriterTest, NumberStyleLearningExplicitHalfWidth) {
   EXPECT_EQ(short_segments.conversion_segment(0).candidate(3).value, "123");
 }
 
+TEST_F(NumberRewriterTest, HalfWidthDigitOverrideBeatsTheLearnedWidth) {
+  std::unique_ptr<NumberRewriter> rewriter(CreateNumberRewriter());
+  auto* manager = config::CharacterFormManager::GetCharacterFormManager();
+  manager->ClearHistory();
+  manager->SetLastNumberStyle(
+      {config::Config::FULL_WIDTH,
+       NumberUtil::NumberString::NUMBER_SEPARATED_ARABIC_FULLWIDTH});
+
+  config::Config config;
+  config.set_sumi_half_width_digits(true);
+  const ConversionRequest request =
+      ConversionRequestBuilder().SetConfig(config).Build();
+  Segments segments = PrepareNumberSegments("1234", "1234", 3, pos_matcher_);
+  EXPECT_TRUE(rewriter->Rewrite(request, &segments));
+  EXPECT_EQ(segments.conversion_segment(0).candidate(3).value, "1,234");
+  manager->ClearHistory();
+}
+
 TEST_F(NumberRewriterTest, NumberStyleLearningExplicitFullWidth) {
   std::unique_ptr<NumberRewriter> rewriter(CreateNumberRewriter());
   config::CharacterFormManager::GetCharacterFormManager()->ClearHistory();

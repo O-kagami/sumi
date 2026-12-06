@@ -128,7 +128,7 @@ HRESULT TipUiElementManager::OnUpdate(TipTextService* text_service,
         break;
     }
   }
-  if (private_context->input_behavior().use_mode_indicator &&
+  if (private_context->IsModeIndicatorEnabled() &&
       text_service->GetThreadContext()
           ->GetInputModeManager()
           ->IsIndicatorVisible()) {

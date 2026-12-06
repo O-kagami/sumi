@@ -38,11 +38,19 @@
 #include <windows.h>
 
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "win32/tip/tip_dll_module.h"
 #include "win32/tip/tip_lang_bar_callback.h"
+
+#if defined(SUMI_IME_PREVIEW)
+#include "win32/base/sumi_bundled_font.h"
+#endif
 
 namespace mozc {
 namespace win32 {
@@ -69,7 +77,6 @@ class TipBarCallback;
 enum TipLangBarItemFlags {
   kTipLangBarItemTypeDefault = 0,
   kTipLangBarItemTypeChecked = TF_LBMENUF_CHECKED,  // 0x1
-  // ImeLangBarItemTypeSubMenu = TF_LBMENUF_SUBMENU  // 0x2 (not supported)
   kTipLangBarItemTypeSeparator = TF_LBMENUF_SEPARATOR,        // 0x4
   kTipLangBarItemTypeRadioChecked = TF_LBMENUF_RADIOCHECKED,  // 0x8
   kTipLangBarItemTypeGrayed = TF_LBMENUF_GRAYED,              // 0x10
@@ -82,6 +89,8 @@ struct TipLangBarMenuItem {
   UINT text_id_;
   UINT icon_id_for_non_theme_;
   UINT icon_id_for_theme_;
+  // A submenu consumes this many immediately following leaf rows.
+  UINT submenu_size_ = 0;
 };
 
 // Represents the data possessed internally by a language bar menu item.
@@ -91,6 +100,7 @@ struct TipLangBarMenuData {
   UINT text_id_;
   UINT icon_id_for_non_theme_;
   UINT icon_id_for_theme_;
+  UINT submenu_size_;
   int length_;
   wchar_t text_[TF_LBI_DESC_MAXLEN];
 };
@@ -188,6 +198,9 @@ class TipLangBarButton : public TipComImplements<ITfLangBarItemButton,
   // IsMenuButton() returns false.
   void SetContextMenuEnabled(bool enabled);
 
+  // Fills the native menu shown by the taskbar button on right-click.
+  HRESULT PopulateContextMenu(HMENU menu);
+
   wil::com_ptr_nothrow<ITfLangBarItemSink> item_sink_;
   // Save the TipLangBarCallback object that owns this button to prevent the
   // object from being deleted.
@@ -260,6 +273,9 @@ class TipLangBarToggleButton : public TipLangBarButton,
   // Updates the visual privacy badge used for IS_PRIVATE input scopes.
   HRESULT SetPrivateInput(bool private_input);
   HRESULT RefreshIconForThemeChange();
+#if defined(SUMI_IME_PREVIEW)
+  void ReloadModeIconAppearance();
+#endif
 
   // The IMozcLangBarItem interface method
   // Overridden from TipLangBarButton.
@@ -282,6 +298,15 @@ class TipLangBarToggleButton : public TipLangBarButton,
   UINT menu_selected_;
   bool disabled_;
   bool private_input_;
+  std::wstring mode_icon_font_;
+  uint32_t mode_icon_weight_ = 0;
+  uint32_t mode_icon_size_percent_ = 100;
+#if defined(SUMI_IME_PREVIEW)
+  bool UpdateModeIconAppearance();
+  int32_t mode_icon_font_id_ = -1;
+  std::optional<SumiPrivateGdiFont> mode_icon_private_font_;
+  std::optional<std::pair<UINT, HRESULT>> last_diagnostic_icon_;
+#endif
   std::wstring description_for_enabled_;
   TipLangBarMenuData menu_data_for_disabled_;
 };

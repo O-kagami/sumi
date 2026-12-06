@@ -662,6 +662,10 @@ class Session {
   // we don't want to create a new Status instance if not required.
   void MaybeSetUndoStatus(commands::Command* command) const;
 
+#if defined(SUMI_IME_PREVIEW)
+  void MarkManualConversion(commands::Output& output) const;
+#endif
+
   // Return true if full width space is preferred in the given new input
   // state than half width space. When |input| does not have new input mode,
   // the current mode will be considered.

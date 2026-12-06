@@ -29,6 +29,9 @@
 
 #include "win32/base/tsf_profile.h"
 
+#if defined(SUMI_IME_PREVIEW)
+#include "base/win32/sumi_ime_identity.h"
+#endif
 #include "win32/base/display_name_resource.h"
 
 namespace mozc {
@@ -52,7 +55,7 @@ static const GUID kGoogleJapaneseInputProfile = {
     0x4b1b,
     {0xb4, 0x20, 0xfa, 0x98, 0x5b, 0xb0, 0xb8, 0x0d}};
 
-#else  // GOOGLE_JAPANESE_INPUT_BUILD
+#elif !defined(SUMI_IME_PREVIEW)
 
 // {10A67BC8-22FA-4A59-90DC-2546652C56BF}
 static const GUID kMozcTextService = {
@@ -76,7 +79,9 @@ const LANGID kTextServiceLanguage = MAKELANGID(LANG_JAPANESE, SUBLANG_DEFAULT);
 }  // namespace
 
 const GUID& TsfProfile::GetTextServiceGuid() {
-#ifdef GOOGLE_JAPANESE_INPUT_BUILD
+#if defined(SUMI_IME_PREVIEW)
+  return kSumiTextServiceGuid;
+#elif defined(GOOGLE_JAPANESE_INPUT_BUILD)
   return kGoogleJapaneseInputTextService;
 #else   // GOOGLE_JAPANESE_INPUT_BUILD
   return kMozcTextService;
@@ -84,7 +89,9 @@ const GUID& TsfProfile::GetTextServiceGuid() {
 }
 
 const GUID& TsfProfile::GetProfileGuid() {
-#ifdef GOOGLE_JAPANESE_INPUT_BUILD
+#if defined(SUMI_IME_PREVIEW)
+  return kSumiTextServiceProfile;
+#elif defined(GOOGLE_JAPANESE_INPUT_BUILD)
   return kGoogleJapaneseInputProfile;
 #else   // GOOGLE_JAPANESE_INPUT_BUILD
   return kMozcProfile;

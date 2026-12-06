@@ -221,6 +221,10 @@ bool ServerLauncher::WaitServer(uint32_t pid) {
 void ServerLauncher::OnFatal(ServerLauncherInterface::ServerErrorType type) {
   LOG(ERROR) << "OnFatal is called: " << static_cast<int>(type);
 
+#if defined(SUMI_IME_PREVIEW)
+  // The legacy dialog is not installed. Settings handles its own failures.
+  return;
+#else
   std::string error_type;
   switch (type) {
     case ServerLauncherInterface::SERVER_TIMEOUT:
@@ -246,6 +250,7 @@ void ServerLauncher::OnFatal(ServerLauncherInterface::ServerErrorType type) {
   if (!suppress_error_dialog_) {
     Process::LaunchErrorMessageDialog(error_type);
   }
+#endif
 }
 
 std::string ServerLauncher::server_program() const {

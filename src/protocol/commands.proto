@@ -1199,10 +1199,12 @@ message Input {
     // Add a specific entry to the user history storage.
     ADD_USER_HISTORY = 32;
 
+    PATCH_CONFIG = 33;
+
     // Number of commands.
     // When new command is added, the command should use below number
     // and NUM_OF_COMMANDS should be incremented.
-    NUM_OF_COMMANDS = 33;
+    NUM_OF_COMMANDS = 34;
   }
   required CommandType type = 1;
 
@@ -1284,6 +1286,8 @@ message Input {
   optional UserHistoryData user_history_data = 18;
 
   reserved 16;  // deprecated check_spelling_request
+
+  optional mozc.config.ConfigPatch config_patch = 19;
 }
 
 // Detailed information of Result.
@@ -1360,6 +1364,10 @@ message Preedit {
     // do not support a dedicated appearance can safely ignore this field and
     // continue to render the segment according to |annotation|.
     optional bool is_pending_roman = 7 [default = false];
+
+    // This is a conversion result still in the active composition. UNDERLINE
+    // alone cannot distinguish an unfocused conversion segment from raw input.
+    optional bool is_converted = 8 [default = false];
   }
 
   // The position of the first segment whose annotation is 'HIGHLIGHT'. Not set
@@ -1374,6 +1382,10 @@ message Preedit {
   // types another key or SessionCommand::STOP_KEY_TOGGLING is
   // received.
   optional bool is_toggleable = 4 [default = false];
+
+  // Sumi: the focused segment is being edited by manual conversion (e.g.
+  // after Space), not just highlighted by live conversion or prediction.
+  optional bool is_manual_conversion = 5 [default = false];
 }
 
 message Status {
@@ -1443,6 +1455,11 @@ message Output {
 
   // Output config
   optional mozc.config.Config config = 9;
+
+  // GET_CONFIG and PATCH_CONFIG return a config with its opaque revision.
+  // For conflict or write failure, this describes the still-active config.
+  optional fixed64 config_revision = 34 [jstype = JS_STRING];
+  optional mozc.config.ConfigPatch.Status config_patch_status = 35;
 
   // PreeditMethod: this is the default input mode of the session.
   // If the user's config is "kana-input", it returns KANA.  Only

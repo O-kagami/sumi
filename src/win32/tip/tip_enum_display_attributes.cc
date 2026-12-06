@@ -44,6 +44,14 @@ namespace mozc {
 namespace win32 {
 namespace tsf {
 
+namespace {
+#if defined(SUMI_IME_PREVIEW)
+constexpr LONG kAttributeCount = kSumiDisplayAttributeCount;
+#else
+constexpr LONG kAttributeCount = 4;
+#endif
+}  // namespace
+
 // Implements the IEnumTfDisplayAttributeInfo::Clone() function.
 STDMETHODIMP
 TipEnumDisplayAttributes::Clone(
@@ -67,8 +75,10 @@ STDMETHODIMP TipEnumDisplayAttributes::Next(
     ULONG count, ITfDisplayAttributeInfo** absl_nonnull attribute_array,
     ULONG* absl_nullable fetched) {
   ULONG items = 0;
-  for (; items < count; ++items) {
-    wil::com_ptr_nothrow<ITfDisplayAttributeInfo> attribute;
+  for (; items < count && index_ < kAttributeCount; ++items) {
+#if defined(SUMI_IME_PREVIEW)
+    attribute_array[items] = MakeSumiDisplayAttribute(index_).detach();
+#else
     if (index_ == 0) {
       attribute_array[items] = MakeComPtr<TipDisplayAttributeInput>().detach();
     } else if (index_ == 1) {
@@ -80,9 +90,8 @@ STDMETHODIMP TipEnumDisplayAttributes::Next(
     } else if (index_ == 3) {
       attribute_array[items] =
           MakeComPtr<TipDisplayAttributePendingRoman>().detach();
-    } else {
-      break;
     }
+#endif
     ++index_;
   }
   SaveToOptionalOutParam(items, fetched);
@@ -100,7 +109,6 @@ STDMETHODIMP TipEnumDisplayAttributes::Reset() {
 // Implements the IEnumTfDisplayAttributeInfo::Skip() function.
 // This function skips |count| items in this enumeration list.
 STDMETHODIMP TipEnumDisplayAttributes::Skip(ULONG count) {
-  constexpr LONG kAttributeCount = 4;
   const ULONG remaining =
       static_cast<ULONG>(kAttributeCount - index_);
 

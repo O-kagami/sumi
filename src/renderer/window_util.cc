@@ -39,10 +39,10 @@ namespace {
 Rect GetWindowRectForMainWindowFromPreeditRectHorizontal(
     const Point& target_point, const Rect& preedit_rect,
     const Size& window_size, const Point& zero_point_offset,
-    const Rect& working_area) {
+    const Rect& working_area, int preedit_gap) {
   Rect window_rect(target_point, window_size);
   window_rect.origin.x -= zero_point_offset.x;
-  window_rect.origin.y -= zero_point_offset.y;
+  window_rect.origin.y += preedit_gap - zero_point_offset.y;
 
   // If monitor_rect has erroneous value, it returns window_rect.
   if (working_area.Height() == 0 || working_area.Width() == 0) {
@@ -53,10 +53,16 @@ Rect GetWindowRectForMainWindowFromPreeditRectHorizontal(
   // to display the candidate window, put the candidate window above
   // the preedit.
   if (working_area.Bottom() < window_rect.Bottom()) {
-    window_rect.origin.y -= (window_rect.Height() + preedit_rect.Height());
-    // We add zero_point_offset.y twice to keep the same distance
-    // above the preedit_rect.
-    window_rect.origin.y += zero_point_offset.y * 2;
+    const int above = target_point.y - preedit_rect.Height() -
+                      window_rect.Height() - preedit_gap + zero_point_offset.y;
+    if (above < working_area.Top() &&
+        window_rect.Bottom() - preedit_gap <= working_area.Bottom()) {
+      // Neither side fits with the full clearance. Prefer a smaller gap below
+      // when that keeps the window fully visible without covering the text.
+      window_rect.origin.y = working_area.Bottom() - window_rect.Height();
+    } else {
+      window_rect.origin.y = above;
+    }
   }
 
   if (working_area.Bottom() < window_rect.Bottom()) {
@@ -136,7 +142,7 @@ Rect WindowUtil::GetWindowRectForMainWindowFromPreeditRect(
 
   return GetWindowRectForMainWindowFromPreeditRectHorizontal(
       preedit_bottom_left, preedit_rect, window_size, zero_point_offset,
-      working_area);
+      working_area, /*preedit_gap=*/0);
 }
 
 Rect WindowUtil::GetWindowRectForMainWindowFromTargetPoint(
@@ -173,15 +179,26 @@ Rect WindowUtil::GetWindowRectForMainWindowFromTargetPoint(
 Rect WindowUtil::GetWindowRectForMainWindowFromTargetPointAndPreedit(
     const Point& target_point, const Rect& preedit_rect,
     const Size& window_size, const Point& zero_point_offset,
-    const Rect& working_area, bool vertical) {
+    const Rect& working_area, bool vertical, int preedit_gap,
+    int work_area_margin) {
+  Rect available = working_area;
+  if (work_area_margin > 0 && !available.IsRectEmpty()) {
+    const int x_margin = std::clamp(
+        (available.Width() - window_size.width) / 2, 0, work_area_margin);
+    const int y_margin = std::clamp(
+        (available.Height() - window_size.height) / 2, 0, work_area_margin);
+    available = Rect(available.Left() + x_margin, available.Top() + y_margin,
+                     available.Width() - 2 * x_margin,
+                     available.Height() - 2 * y_margin);
+  }
   if (vertical) {
     return GetWindowRectForMainWindowFromPreeditRectVertical(
-        target_point, preedit_rect, window_size, zero_point_offset,
-        working_area);
+        target_point, preedit_rect, window_size, zero_point_offset, available);
   }
 
   return GetWindowRectForMainWindowFromPreeditRectHorizontal(
-      target_point, preedit_rect, window_size, zero_point_offset, working_area);
+      target_point, preedit_rect, window_size, zero_point_offset, available,
+      preedit_gap);
 }
 
 Rect WindowUtil::GetIndicatorWindowRect(
@@ -548,6 +565,28 @@ Rect WindowUtil::GetWindowRectForInfolistWindow(const Size& window_size,
     infolist_pos.y = candidate_rect.Top();
   }
   return Rect(infolist_pos, window_size);
+}
+
+std::optional<Rect> WindowUtil::GetSeparatedInfolistRect(
+    const Size& window_size, const Rect& candidate_rect,
+    const Rect& working_area, int gap) {
+  const int right = candidate_rect.Right() + gap;
+  const int left = candidate_rect.Left() - gap - window_size.width;
+  if (working_area.IsRectEmpty()) {
+    return Rect(Point(right, candidate_rect.Top()), window_size);
+  }
+  if (window_size.height > working_area.Height()) {
+    return std::nullopt;
+  }
+  const int top = std::clamp(candidate_rect.Top(), working_area.Top(),
+                             working_area.Bottom() - window_size.height);
+  for (const int x : {right, left}) {
+    if (x >= working_area.Left() &&
+        x + window_size.width <= working_area.Right()) {
+      return Rect(Point(x, top), window_size);
+    }
+  }
+  return std::nullopt;
 }
 
 Rect WindowUtil::GetWindowRectForInfolistWindowAvoidingRect(

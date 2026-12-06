@@ -42,6 +42,8 @@ class CandidateWindow;
 
 namespace renderer {
 
+inline constexpr uint32_t kSumiCandidateCornerRadiusDip = 8;
+
 // this is pure static class
 class RendererStyleHandler {
  public:
@@ -122,6 +124,9 @@ class RendererStyleHandler {
   // Applies candidate window theme options to the given style.
   static void ApplyCandidateWindowTheme(bool use_dark_mode,
                                         RendererStyle* style);
+
+  // Built-in light/dark palettes for Sumi's shared main candidate list.
+  static void ApplySumiCandidateWindowTheme(bool dark, RendererStyle* style);
 
   // Applies custom candidate-like window colors to the given style.
   // Color values are 0xRRGGBB, not Windows COLORREF.

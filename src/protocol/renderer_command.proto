@@ -79,6 +79,22 @@ message RendererCommand {
   // Uses the same host coordinate system as preedit_rectangle.
   optional Rectangle conversion_status_preedit_bounds = 1002;
 
+  // Screen-space text boxes for underlines drawn by the Windows renderer
+  // instead of the text host. No text is needed to draw the lines.
+  message PreeditUnderline {
+    optional Rectangle bounds = 1;
+    // Legacy TIPs derive the stroke from conversion state.
+    optional bool focused = 2;
+    optional bool converted = 3;
+    optional bool bold = 4;
+    optional bool dotted = 5;
+    optional bool dashed = 6;
+    // Sumi thickness scale (1–10). Old commands contain only |bold|.
+    optional uint32 level = 7;
+  }
+  repeated PreeditUnderline preedit_underlines = 1003;
+  optional bool thin_converted_underlines = 1004;
+
   // An equivalent to IMECHARPOSITION in IMM32. (For Windows only)
   // TODO(yukawa): make a common candidate form format for all platforms.
   message CharacterPosition {

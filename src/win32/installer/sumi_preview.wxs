@@ -1,0 +1,136 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Sumi-specific code. See LICENSE-SUMI.md. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Sumi IME Preview" Manufacturer="Sumi" Language="1041"
+           Codepage="932" Scope="perMachine" InstallerVersion="500"
+           Version="$(var.Version)" ProductCode="$(var.ProductCode)"
+           UpgradeCode="{93CA149E-64B6-4896-8CDF-A8B5E9EF469A}">
+    <!-- Activate the new, immutable generation before removing the old MSI's
+         ownership. Windows Installer can still roll back both transactions. -->
+    <MajorUpgrade Schedule="afterInstallExecute"
+                  DowngradeErrorMessage="新しいバージョンの Sumi IME がインストールされています。" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+    <Property Id="REBOOT" Value="ReallySuppress" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPNOREPAIR" Value="1" />
+    <Icon Id="SumiAppIcon" SourceFile="$(var.Icon)" />
+    <Property Id="ARPPRODUCTICON" Value="SumiAppIcon" />
+
+    <Property Id="SUMI_WINDOWS_BUILD">
+      <RegistrySearch Id="WindowsBuild" Root="HKLM" Bitness="always64"
+                      Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+                      Name="CurrentBuildNumber" Type="raw" />
+    </Property>
+    <Launch Condition="Installed OR (SUMI_WINDOWS_BUILD AND SUMI_WINDOWS_BUILD >= 22000)"
+            Message="Sumi IME Preview には ARM64 版の Windows 11 が必要です。" />
+    <Launch Condition="NOT Installed OR REMOVE ~= &quot;ALL&quot; OR UPGRADINGPRODUCTCODE"
+            Message="このバージョンの Sumi は導入済みです。更新するには新しいバージョンの MSI を開いてください。" />
+    <Launch Condition="NOT RollbackDisabled"
+            Message="安全に Sumi を更新するには、Windows Installer のロールバックが必要です。" />
+
+    <Property Id="SUMI_REGISTERED_PATH">
+      <RegistrySearch Id="SumiTipRegistryPath" Root="HKLM" Bitness="always64"
+                      Key="SOFTWARE\Classes\CLSID\$(var.TipClsid)\InProcServer32"
+                      Type="raw" />
+    </Property>
+    <!-- Only AppSearch may supply the prior registration state. In particular,
+         a command-line property must not suppress registration or rollback. -->
+    <SetProperty Id="SUMI_REGISTERED_PATH" Value="[SumiUnsetProperty]"
+                 Before="AppSearch" Sequence="execute" />
+    <Binary Id="SumiRegistrar" SourceFile="!(bindpath.bundle)\sumi_ime_registration.exe" />
+
+    <CustomAction Id="CheckSumiInstallTarget" BinaryRef="SumiRegistrar"
+                  ExeCommand="--msi-check &quot;[SumiInstallDir]sumi_tip64arm.dll&quot; &quot;[SUMI_REGISTERED_PATH]&quot;" />
+    <CustomAction Id="CheckLegacySumiMsiFiles" BinaryRef="SumiRegistrar" Execute="deferred" Impersonate="no"
+                  ExeCommand="--msi-check-legacy-idle &quot;[SumiInstallDir]sumi_tip64arm.dll&quot; &quot;[SUMI_REGISTERED_PATH]&quot;" />
+    <CustomAction Id="ActivateSumiRelease" BinaryRef="SumiRegistrar" Execute="deferred" Impersonate="no"
+                  ExeCommand="--msi-activate &quot;[SumiInstallDir]sumi_tip64arm.dll&quot; &quot;[SUMI_REGISTERED_PATH]&quot;" />
+    <CustomAction Id="RollbackSumiActivation" BinaryRef="SumiRegistrar" Execute="rollback" Impersonate="no"
+                  ExeCommand="--msi-rollback-activation &quot;[SumiInstallDir]sumi_tip64arm.dll&quot; &quot;[SUMI_REGISTERED_PATH]&quot;" />
+    <CustomAction Id="RetireSumiRuntime" BinaryRef="SumiRegistrar" Execute="commit"
+                  Impersonate="yes" TerminalServerAware="yes" Return="ignore"
+                  ExeCommand="--msi-retire-runtime &quot;[SumiInstallDir]sumi_tip64arm.dll&quot; &quot;[SUMI_REGISTERED_PATH]&quot;" />
+    <CustomAction Id="RetireSumiFiles" BinaryRef="SumiRegistrar" Execute="commit" Impersonate="no" Return="ignore"
+                  ExeCommand="--msi-retire-files &quot;[SumiInstallDir]sumi_tip64arm.dll&quot; &quot;[SUMI_REGISTERED_PATH]&quot;" />
+    <CustomAction Id="CheckSumiRemoval" BinaryRef="SumiRegistrar" Execute="deferred" Impersonate="no"
+                  ExeCommand="--msi-check-remove &quot;[SumiInstallDir]sumi_tip64arm.dll&quot;" />
+    <CustomAction Id="UnregisterSumiTip" BinaryRef="SumiRegistrar" Execute="deferred" Impersonate="no"
+                  ExeCommand="--msi-remove-current &quot;[SumiInstallDir]sumi_tip64arm.dll&quot;" />
+    <CustomAction Id="RollbackSumiTipRemoval" BinaryRef="SumiRegistrar" Execute="rollback" Impersonate="no"
+                  ExeCommand="--msi-restore-current &quot;[SumiInstallDir]sumi_tip64arm.dll&quot;" />
+    <CustomAction Id="FinishSumiRemoval" BinaryRef="SumiRegistrar" Execute="commit" Impersonate="no" Return="ignore"
+                  ExeCommand="--msi-finish-removal &quot;[SumiInstallDir]sumi_tip64arm.dll&quot;" />
+    <CustomAction Id="EnableSumiForUser" BinaryRef="SumiRegistrar" Execute="commit"
+                  Impersonate="yes" TerminalServerAware="yes" Return="ignore" ExeCommand="--msi-enable-user" />
+    <CustomAction Id="DisableSumiForUser" BinaryRef="SumiRegistrar" Execute="commit"
+                  Impersonate="yes" TerminalServerAware="yes" Return="ignore" ExeCommand="--msi-disable-user" />
+
+    <!-- Search in the execute sequence itself. AppSearch can otherwise run
+         only in the UI client, whose private properties are not transferred
+         to an elevated transaction. -->
+    <InstallUISequence>
+      <AppSearch Suppress="yes" />
+      <LaunchConditions Suppress="yes" />
+    </InstallUISequence>
+    <InstallExecuteSequence>
+      <Custom Action="CheckSumiInstallTarget" After="CostFinalize" Condition="NOT Installed" />
+      <Custom Action="CheckLegacySumiMsiFiles" After="InstallInitialize"
+              Condition="NOT Installed AND WIX_UPGRADE_DETECTED" />
+      <Custom Action="RollbackSumiActivation" After="InstallFiles" Condition="NOT Installed" />
+      <Custom Action="ActivateSumiRelease" After="RollbackSumiActivation" Condition="NOT Installed" />
+      <Custom Action="RetireSumiRuntime" After="ActivateSumiRelease"
+              Condition="NOT Installed AND SUMI_REGISTERED_PATH" />
+      <Custom Action="RetireSumiFiles" After="RetireSumiRuntime" Condition="NOT Installed" />
+      <Custom Action="EnableSumiForUser" After="RetireSumiFiles"
+              Condition="NOT (REMOVE ~= &quot;ALL&quot;) AND NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT SUMI_REGISTERED_PATH" />
+
+      <!-- Let the new package's commit action retire the old release. A
+           nested MSI uninstall must not queue deletes of loaded old DLLs. -->
+      <RemoveFiles Condition="NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="CheckSumiRemoval" Before="RollbackSumiTipRemoval"
+              Condition="REMOVE ~= &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="RollbackSumiTipRemoval" Before="UnregisterSumiTip"
+              Condition="REMOVE ~= &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND SUMI_REGISTERED_PATH" />
+      <Custom Action="UnregisterSumiTip" Before="RemoveFiles"
+              Condition="REMOVE ~= &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND SUMI_REGISTERED_PATH" />
+      <Custom Action="DisableSumiForUser" After="UnregisterSumiTip"
+              Condition="REMOVE ~= &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="FinishSumiRemoval" After="DisableSumiForUser"
+              Condition="REMOVE ~= &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="SumiReleasesDir" Name="Sumi IME Preview Releases">
+        <Directory Id="SumiInstallDir" Name="$(var.Version)" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <Feature Id="SumiPreview" Title="Sumi IME Preview" Level="1">
+      <ComponentGroupRef Id="SumiRuntime" />
+    </Feature>
+  </Package>
+  <Fragment>
+    <ComponentGroup Id="SumiRuntime" Directory="SumiInstallDir">
+      <Files Include="!(bindpath.bundle)\**">
+        <Exclude Files="!(bindpath.bundle)\SumiSettings.exe" />
+      </Files>
+      <Component Id="SumiSettingsApp">
+        <File Id="SumiSettingsExe" Source="!(bindpath.bundle)\SumiSettings.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="SumiMsiOwnership">
+        <RegistryValue Root="HKLM" Key="Software\Sumi\Installer" Name="ProductCode"
+                       Type="string" Value="[ProductCode]" KeyPath="yes" />
+      </Component>
+      <!-- Use one stable non-advertised shortcut for the versioned packages.
+           The old flat MSI can still remove its differently named shortcut. -->
+      <Component Id="SumiSettingsLink" Directory="ProgramMenuFolder">
+        <RegistryValue Root="HKCU" Key="Software\Sumi\Installer" Name="SettingsShortcut"
+                       Type="integer" Value="1" KeyPath="yes" />
+        <Shortcut Id="SumiSettingsShortcut" Directory="ProgramMenuFolder" Name="Sumi 設定"
+                  WorkingDirectory="SumiInstallDir" Target="[SumiInstallDir]SumiSettings.exe" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+</Wix>

@@ -93,8 +93,9 @@ class SessionHandler {
       mozc::storage::LruCache<SessionID, std::unique_ptr<session::Session>>;
   using SessionElement = SessionMap::Element;
 
-  // Updates the config, if the |command| contains the config.
-  void MaybeUpdateConfig(commands::Command* command);
+  // Stores a config in the output, if present. Clears it on write failure
+  // without discarding any unrelated key or composition result.
+  bool MaybeUpdateConfig(commands::Command* command);
 
   bool CreateSession(commands::Command* command);
   bool DeleteSession(commands::Command* command);
@@ -114,6 +115,7 @@ class SessionHandler {
   bool ReloadAndWait(commands::Command* command);
   bool GetConfig(commands::Command* command);
   bool SetConfig(commands::Command* command);
+  bool PatchConfig(commands::Command* command);
   // Updates all the sessions by UpdateSessions() with given |request|.
   bool SetRequest(commands::Command* command);
   // Update sessions if ConfigHandler::GetSharedConfig() is updated

@@ -31,7 +31,14 @@
 #define MOZC_BASE_CONST_H_
 
 namespace mozc {
-#ifdef GOOGLE_JAPANESE_INPUT_BUILD
+#if defined(SUMI_IME_PREVIEW)
+#if defined(SUMI_MSIX_INPUT_TEST)
+#define kProductPrefix "SumiMsixInputTest"
+#else
+#define kProductPrefix "Sumi"
+#endif
+inline constexpr char kProductNameInEnglish[] = kProductPrefix;
+#elif defined(GOOGLE_JAPANESE_INPUT_BUILD)
 inline constexpr char kProductNameInEnglish[] = "Google Japanese Input";
 #define kProductPrefix "GoogleJapaneseInput"
 #else  // GOOGLE_JAPANESE_INPUT_BUILD
@@ -52,7 +59,47 @@ inline constexpr int kIMEUIwndClassNameLimitInTchars = 16;
 
 inline constexpr wchar_t kDefaultKeyboardLayout[] = L"00000411";
 
-#ifdef GOOGLE_JAPANESE_INPUT_BUILD
+#if defined(SUMI_IME_PREVIEW)
+inline constexpr char kCompanyNameInEnglish[] = "Sumi";
+inline constexpr char kEventPathPrefix[] = "Local\\" kProductPrefix ".event.";
+inline constexpr char kMutexPathPrefix[] = "Local\\" kProductPrefix ".mutex.";
+inline constexpr char kMozcServerName[] = "sumi_server.exe";
+inline constexpr char kIMEFile[] = "sumi_ja.ime";
+inline constexpr char kMozcTIP32[] = "sumi_tip32.dll";
+inline constexpr char kMozcTIP64[] = "sumi_tip64.dll";
+inline constexpr char kMozcTIP64X[] = "sumi_tip64x.dll";
+inline constexpr char kMozcBroker[] = "sumi_broker.exe";
+inline constexpr char kMozcTool[] = "SumiSettings.exe";
+inline constexpr char kMozcRenderer[] = "sumi_renderer.exe";
+inline constexpr char kMozcCacheServiceExeName[] = "sumi_cache_service.exe";
+inline constexpr wchar_t kMozcCacheServiceName[] = kProductPrefix L"CacheService";
+#if defined(SUMI_MSIX_INPUT_TEST)
+inline constexpr wchar_t kMessageReceiverMessageName[] =
+    L"sumi-msix-input-test.renderer.message";
+inline constexpr wchar_t kMessageReceiverClassName[] =
+    L"sumi-msix-input-test.renderer.window";
+inline constexpr char kIPCPrefix[] = "\\\\.\\pipe\\sumi-msix-input-test.";
+#else
+inline constexpr wchar_t kMessageReceiverMessageName[] = L"sumi.renderer.message";
+inline constexpr wchar_t kMessageReceiverClassName[] = L"sumi.renderer.window";
+inline constexpr char kIPCPrefix[] = "\\\\.\\pipe\\sumi.";
+#endif
+inline constexpr wchar_t kCandidateWindowClassName[] =
+    kProductPrefix L"CandidateWindow";
+inline constexpr wchar_t kCompositionWindowClassName[] =
+    kProductPrefix L"CompositionWindow";
+inline constexpr wchar_t kIndicatorWindowClassName[] =
+    kProductPrefix L"IndicatorWindow";
+inline constexpr wchar_t kInfolistWindowClassName[] =
+    kProductPrefix L"InfolistWindow";
+inline constexpr wchar_t kIMEUIWndClassName[] = kProductPrefix L"UIWindow";
+inline constexpr wchar_t kCandidateUIDescription[] = kProductPrefix L"CandidateUI";
+inline constexpr wchar_t kConfigurationDisplayname[] =
+    kProductPrefix L" Configuration";
+inline constexpr wchar_t kMozcRegKey[] = L"Software\\" kProductPrefix;
+inline constexpr wchar_t kElevatedProcessDisabledKey[] =
+    L"Software\\Policies\\" kProductPrefix L"\\Preferences";
+#elif defined(GOOGLE_JAPANESE_INPUT_BUILD)
 inline constexpr char kCompanyNameInEnglish[] = "Google";
 // Use Local prefix so that modules running under AppContainer can access.
 inline constexpr char kEventPathPrefix[] = "Local\\GoogleJapaneseInput.event.";

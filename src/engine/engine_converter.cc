@@ -424,6 +424,9 @@ bool EngineConverter::GetReadingText(absl::string_view source_text,
 }
 
 namespace {
+constexpr Attributes kAsciiWidths = ASCII_HALF_WIDTH | ASCII_FULL_WIDTH;
+constexpr Attributes kAsciiCases = ASIS | UPPER | LOWER | CAPITALIZED;
+
 Attributes GetT13nAttributes(const transliteration::TransliterationType type) {
   Attributes attributes = NO_ATTRIBUTES;
   switch (type) {
@@ -434,28 +437,28 @@ Attributes GetT13nAttributes(const transliteration::TransliterationType type) {
       attributes = (FULL_WIDTH | KATAKANA);
       break;
     case transliteration::HALF_ASCII:  // "ascII"
-      attributes = (HALF_WIDTH | ASCII | ASIS);
+      attributes = (ASCII_HALF_WIDTH | ASIS);
       break;
     case transliteration::HALF_ASCII_UPPER:  // "ASCII"
-      attributes = (HALF_WIDTH | ASCII | UPPER);
+      attributes = (ASCII_HALF_WIDTH | UPPER);
       break;
     case transliteration::HALF_ASCII_LOWER:  // "ascii"
-      attributes = (HALF_WIDTH | ASCII | LOWER);
+      attributes = (ASCII_HALF_WIDTH | LOWER);
       break;
     case transliteration::HALF_ASCII_CAPITALIZED:  // "Ascii"
-      attributes = (HALF_WIDTH | ASCII | CAPITALIZED);
+      attributes = (ASCII_HALF_WIDTH | CAPITALIZED);
       break;
     case transliteration::FULL_ASCII:  // "ａｓｃＩＩ"
-      attributes = (FULL_WIDTH | ASCII | ASIS);
+      attributes = (ASCII_FULL_WIDTH | ASIS);
       break;
     case transliteration::FULL_ASCII_UPPER:  // "ＡＳＣＩＩ"
-      attributes = (FULL_WIDTH | ASCII | UPPER);
+      attributes = (ASCII_FULL_WIDTH | UPPER);
       break;
     case transliteration::FULL_ASCII_LOWER:  // "ａｓｃｉｉ"
-      attributes = (FULL_WIDTH | ASCII | LOWER);
+      attributes = (ASCII_FULL_WIDTH | LOWER);
       break;
     case transliteration::FULL_ASCII_CAPITALIZED:  // "Ａｓｃｉｉ"
-      attributes = (FULL_WIDTH | ASCII | CAPITALIZED);
+      attributes = (ASCII_FULL_WIDTH | CAPITALIZED);
       break;
     case transliteration::HALF_KATAKANA:  // "ｶﾀｶﾅ"
       attributes = (HALF_WIDTH | KATAKANA);
@@ -552,9 +555,7 @@ bool EngineConverter::ConvertToTransliteration(
     DCHECK(CheckState(COMPOSITION));
   }
 
-  Attributes query_attr =
-      (GetT13nAttributes(type) &
-       (HALF_WIDTH | FULL_WIDTH | ASCII | HIRAGANA | KATAKANA));
+  Attributes query_attr = GetT13nAttributes(type) & ~kAsciiCases;
 
   if (CheckState(COMPOSITION | SUGGESTION)) {
     if (!Convert(composer)) {
@@ -579,28 +580,23 @@ bool EngineConverter::ConvertToTransliteration(
 
     // The initial transliteration to ASCII is always as-is case.
     // e.g. もZc → moZc
-    if (query_attr & ASCII) {
+    if (query_attr & kAsciiWidths) {
       query_attr |= ASIS;
     }
     candidate_list_.MoveToAttributes(query_attr);
   } else {
     DCHECK(CheckState(CONVERSION));
-    Attributes current_attr =
+    const Attributes current_attr =
         candidate_list_.GetDeepestFocusedCandidate().attributes();
-    const Attributes common_attr = current_attr & query_attr;
 
     // Transliterations among half-width and full-width will keep the case.
     // e.g. Mozc → Ｍｏｚｃ
-    if ((common_attr & ASCII) &&
-        ((((query_attr & HALF_WIDTH) && (current_attr & FULL_WIDTH))) ||
-         (((query_attr & FULL_WIDTH) && (current_attr & HALF_WIDTH))))) {
-      query_attr |= (current_attr & (UPPER | LOWER | CAPITALIZED | ASIS));
-    }
-
-    if ((common_attr & ASCII) &&
-        ((common_attr & HALF_WIDTH) || (common_attr & FULL_WIDTH))) {
+    if (current_attr & query_attr & kAsciiWidths) {
       CycleAlphaCase(query_attr, candidate_list_);
     } else {
+      if ((query_attr & kAsciiWidths) && (current_attr & kAsciiWidths)) {
+        query_attr |= current_attr & kAsciiCases;
+      }
       candidate_list_.MoveNextAttributes(query_attr);
     }
   }

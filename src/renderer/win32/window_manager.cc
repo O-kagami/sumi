@@ -34,6 +34,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <optional>
 
 #include "absl/log/check.h"
 #include "base/coordinates.h"
@@ -59,6 +60,14 @@ namespace {
 constexpr uint32_t kHideWindowDelay = 500;  // msec
 constexpr int kDefaultDpi = 96;
 constexpr int kVerticalCandidateMinimumHalfClearanceDip = 24;
+#if defined(SUMI_IME_PREVIEW)
+constexpr int kHorizontalCandidatePreeditGapDip = 8;
+constexpr int kCandidateWorkAreaMarginDip = 4;
+constexpr int kInfolistGapDip = 6;
+#else
+constexpr int kHorizontalCandidatePreeditGapDip = 0;
+constexpr int kCandidateWorkAreaMarginDip = 0;
+#endif
 const POINT kInvalidMousePosition = {-65535, -65535};
 
 RECT ToWinRect(const Rect& rect) {
@@ -161,14 +170,23 @@ void WindowManager::Initialize(HWND owner_window,
       post_quit_message_on_window_destroy);
 
   main_window_->Create(owner_window);
+#if defined(SUMI_IME_PREVIEW)
+  // The main suggestion/conversion popup is shared by both renderer hosts.
+  main_window_->UseSumiAppearance();
+  preedit_underlines_.SetOwner(owner_window);
+#endif
   main_window_->HideWithEffects();
   cascading_window_->Create(owner_window);
   cascading_window_->HideWithEffects();
   indicator_window_->Initialize(owner_window);
   infolist_window_->Create(owner_window);
   infolist_window_->ShowWindow(SW_HIDE);
+#if !defined(SUMI_IME_PREVIEW)
+  // Sumi keeps the provisional conversion inline instead of showing a second
+  // copy of the reading or an engine badge around the input.
   ruby_window_->Initialize(owner_window);
   conversion_status_window_->Initialize(owner_window);
+#endif
 }
 
 void WindowManager::AsyncHideAllWindows() {
@@ -179,6 +197,7 @@ void WindowManager::AsyncHideAllWindows() {
   infolist_window_->ShowWindowAsync(SW_HIDE);
   ruby_window_->Hide();
   conversion_status_window_->Hide();
+  preedit_underlines_.HideAsync();
 }
 
 void WindowManager::AsyncQuitAllWindows() {
@@ -189,6 +208,7 @@ void WindowManager::AsyncQuitAllWindows() {
   infolist_window_->PostMessage(WM_CLOSE, 0, 0);
   ruby_window_->Destroy();
   conversion_status_window_->Destroy();
+  preedit_underlines_.HideAsync();
 }
 
 void WindowManager::DestroyAllWindows() {
@@ -206,6 +226,7 @@ void WindowManager::DestroyAllWindows() {
   }
   ruby_window_->Destroy();
   conversion_status_window_->Destroy();
+  preedit_underlines_.Destroy();
 }
 
 void WindowManager::HideAllWindows() {
@@ -217,6 +238,7 @@ void WindowManager::HideAllWindows() {
   infolist_window_->DelayHide(0);
   ruby_window_->Hide();
   conversion_status_window_->Hide();
+  preedit_underlines_.Hide();
 }
 
 // TODO(yukawa): Refactor this method by making a new method in LayoutManager
@@ -224,6 +246,10 @@ void WindowManager::HideAllWindows() {
 //   and candidate windows.
 void WindowManager::UpdateLayout(const commands::RendererCommand& command) {
   typedef mozc::commands::RendererCommand::ApplicationInfo ApplicationInfo;
+
+#if defined(SUMI_IME_PREVIEW)
+  preedit_underlines_.Update(command, *layout_manager_);
+#endif
 
   // Hide all UI elements if |command.visible()| is false.
   if (!command.visible()) {
@@ -250,7 +276,7 @@ void WindowManager::UpdateLayout(const commands::RendererCommand& command) {
   // In that case, do not return here; let the normal candidate-window path draw
   // the non-focused suggestion window alongside the ruby overlay.
   const bool has_live_conversion_reading =
-      output.has_preedit() &&
+      ruby_window_->IsWindow() && output.has_preedit() &&
       (output.live_conversion() || output.pre_live_conversion_reading());
   const bool has_passive_suggestion_window =
       output.has_candidate_window() && output.candidate_window().has_category() &&
@@ -263,7 +289,7 @@ void WindowManager::UpdateLayout(const commands::RendererCommand& command) {
 
   const bool should_defer_ruby_update =
       has_live_conversion_reading && has_passive_suggestion_window;
-  if (!should_defer_ruby_update) {
+  if (ruby_window_->IsWindow() && !should_defer_ruby_update) {
     ruby_window_->OnUpdate(command, *layout_manager_);
   }
   // Independent from RubyWindow: a user may disable ruby while keeping this.
@@ -488,10 +514,17 @@ void WindowManager::UpdateLayout(const commands::RendererCommand& command) {
     if (!vertical) {
       new_target_point.y = preedit_rect.Bottom();
     }
+    const int preedit_gap =
+        ::MulDiv(kHorizontalCandidatePreeditGapDip, static_cast<int>(target_dpi),
+                 kDefaultDpi);
+    const int work_area_margin =
+        ::MulDiv(kCandidateWorkAreaMarginDip, static_cast<int>(target_dpi),
+                 kDefaultDpi);
     main_window_rect =
         WindowUtil::GetWindowRectForMainWindowFromTargetPointAndPreedit(
             new_target_point, placement_preedit_rect, main_window_size,
-            main_window_zero_point, working_area, vertical);
+            main_window_zero_point, working_area, vertical, preedit_gap,
+            work_area_margin);
   }
 
   RECT next_live_conversion_passive_suggestion_rect = {};
@@ -514,15 +547,11 @@ void WindowManager::UpdateLayout(const commands::RendererCommand& command) {
                            &next_live_conversion_passive_suggestion_rect);
   }
 
-  const DWORD set_windows_pos_flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
-  main_window_->SetWindowPos(HWND_TOPMOST, main_window_rect.Left(),
-                             main_window_rect.Top(), main_window_rect.Width(),
-                             main_window_rect.Height(), set_windows_pos_flags);
-  // CandidateWindow is a per-pixel-alpha layered window. Present the complete
-  // cached surface immediately for every candidate-like UI, not only passive
-  // live suggestions, so WM_PAINT scheduling cannot expose an empty/stale
-  // first frame.
-  main_window_->PresentCachedBitmapImmediately();
+  if (!main_window_->ShowAt(main_window_rect.origin, HWND_TOPMOST)) {
+    cascading_window_->HideWithEffects();
+    infolist_window_->DelayHide(0);
+    return;
+  }
 
   // The main candidate body is the bottom-most body in this renderer family.
   // Secondary windows keep their shadows behind it, so no custom shadow can
@@ -538,16 +567,12 @@ void WindowManager::UpdateLayout(const commands::RendererCommand& command) {
       command, *layout_manager_, ruby_window_->m_hWnd, main_window_->m_hWnd);
   conversion_status_window_->RaiseWithoutActivation();
 
-  if (is_live_conversion_passive_suggestion) {
+  if (is_live_conversion_passive_suggestion && should_defer_ruby_update) {
     last_live_conversion_passive_suggestion_visible_ = true;
     last_live_conversion_passive_suggestion_rect_ =
         next_live_conversion_passive_suggestion_rect;
     has_last_live_conversion_passive_suggestion_rect_ = true;
   }
-  // This trick ensures that the window is certainly shown as 'inactivated'
-  // in terms of visual effect on DWM-enabled desktop.
-  main_window_->SendMessageW(WM_NCACTIVATE, FALSE);
-
   bool cascading_visible = false;
 
   if (candidate_window.has_sub_candidate_window() &&
@@ -564,6 +589,7 @@ void WindowManager::UpdateLayout(const commands::RendererCommand& command) {
     infolist_visible = true;
   }
 
+  std::optional<Rect> infolist_rect;
   if (infolist_visible && !cascading_visible) {
     if (candidate_changed) {
       infolist_window_->UpdateLayout(
@@ -572,23 +598,30 @@ void WindowManager::UpdateLayout(const commands::RendererCommand& command) {
                    : InfolistWindow::LayoutMode::kHorizontal);
     }
 
-    // Horizontal writing keeps the legacy right/left placement contract.
-    // Vertical writing treats the active preedit as an obstacle: the candidate
-    // window is normally on its left, so the infolist should continue outward
-    // instead of opening back across the composition.
     const Size infolist_size = infolist_window_->GetLayoutSize();
-    const Rect infolist_rect =
-        vertical && !preedit_rect_for_transition.IsRectEmpty()
-            ? WindowUtil::GetWindowRectForInfolistWindowAvoidingRect(
-                  infolist_size, main_window_rect,
-                  preedit_rect_for_transition, working_area)
-            : WindowUtil::GetWindowRectForInfolistWindow(
-                  infolist_size, main_window_rect, working_area);
+    if (vertical && !preedit_rect_for_transition.IsRectEmpty()) {
+      infolist_rect = WindowUtil::GetWindowRectForInfolistWindowAvoidingRect(
+          infolist_size, main_window_rect, preedit_rect_for_transition,
+          working_area);
+    } else {
+#if defined(SUMI_IME_PREVIEW)
+      const int gap = ::MulDiv(kInfolistGapDip, static_cast<int>(target_dpi),
+                               kDefaultDpi);
+      infolist_rect = WindowUtil::GetSeparatedInfolistRect(
+          infolist_size, main_window_rect, working_area, gap);
+#else
+      infolist_rect = WindowUtil::GetWindowRectForInfolistWindow(
+          infolist_size, main_window_rect, working_area);
+#endif
+    }
+  }
+
+  if (infolist_rect) {
     // InfolistWindow is permanently layered. Its cached PBGRA surface is
     // presented explicitly by UpdateEffectWindows(), so moving/resizing must
     // not trigger the legacy WM_PAINT path.
-    infolist_window_->MoveWindow(infolist_rect.Left(), infolist_rect.Top(),
-                                 infolist_rect.Width(), infolist_rect.Height(),
+    infolist_window_->MoveWindow(infolist_rect->Left(), infolist_rect->Top(),
+                                 infolist_rect->Width(), infolist_rect->Height(),
                                  FALSE);
     infolist_window_->SetWindowPos(
         HWND_TOPMOST, 0, 0, 0, 0,
@@ -599,7 +632,7 @@ void WindowManager::UpdateLayout(const commands::RendererCommand& command) {
         candidate_window.candidate_size() > 0) {
       const int focused_row = candidate_window.focused_index() -
                               candidate_window.candidate(0).index();
-      if (candidate_window.candidate_size() >= focused_row &&
+      if (focused_row >= 0 && focused_row < candidate_window.candidate_size() &&
           candidate_window.candidate(focused_row).has_information_id()) {
         const uint32_t delay =
             std::max(static_cast<uint32_t>(0),
@@ -653,15 +686,9 @@ void WindowManager::UpdateLayout(const commands::RendererCommand& command) {
         main_window_rect, cascading_window_size, cascading_window_zero_point,
         preedit_rect_for_transition, working_area);
 
-    cascading_window_->SetWindowPos(
-        HWND_TOPMOST, cascading_window_rect.Left(), cascading_window_rect.Top(),
-        cascading_window_rect.Width(), cascading_window_rect.Height(),
-        set_windows_pos_flags);
-    cascading_window_->PresentCachedBitmapImmediately();
-    cascading_window_->UpdateEffectWindows();
-    // This trick ensures that the window is certainly shown as 'inactivated'
-    // in terms of visual effect on DWM-enabled desktop.
-    cascading_window_->SendMessageW(WM_NCACTIVATE, FALSE);
+    if (cascading_window_->ShowAt(cascading_window_rect.origin, HWND_TOPMOST)) {
+      cascading_window_->UpdateEffectWindows();
+    }
   } else {
     // no cascading window
     cascading_window_->HideWithEffects();

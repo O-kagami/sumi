@@ -25,10 +25,12 @@ LANGUAGE LANG_JAPANESE, SUBLANG_DEFAULT
 // Data
 //
 
+#if !defined(SUMI_IME_PREVIEW)
 IDB_FOOTER_LOGO_COLOR_100  BITMAP    "data/images/win/candidate_window_logo_PBGRA32_100.bmp"
 IDB_FOOTER_LOGO_COLOR_125  BITMAP    "data/images/win/candidate_window_logo_PBGRA32_125.bmp"
 IDB_FOOTER_LOGO_COLOR_150  BITMAP    "data/images/win/candidate_window_logo_PBGRA32_150.bmp"
 IDB_FOOTER_LOGO_COLOR_200  BITMAP    "data/images/win/candidate_window_logo_PBGRA32_200.bmp"
+#endif
 
 /////////////////////////////////////////////////////////////////////////////
 //

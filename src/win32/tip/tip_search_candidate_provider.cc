@@ -58,7 +58,9 @@ bool IsIIDOf<ITfFnSearchCandidateProvider>(REFIID riid) {
 namespace tsf {
 namespace {
 
-#ifdef GOOGLE_JAPANESE_INPUT_BUILD
+#if defined(SUMI_IME_PREVIEW)
+constexpr std::wstring_view kSearchCandidateProviderName = L"Sumi";
+#elif defined(GOOGLE_JAPANESE_INPUT_BUILD)
 constexpr std::wstring_view kSearchCandidateProviderName =
     L"Google Japanese Input";
 #else   // GOOGLE_JAPANESE_INPUT_BUILD

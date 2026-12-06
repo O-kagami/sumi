@@ -1436,31 +1436,19 @@ bool Composer::TransformCharactersForNumbers(std::string* query) {
         break;
       }
 
-      case JA_COMMA: {
-        // "、" should be "，" if the previous character is alphanumerics.
-        // character are both alphanumerics.
-        // Previous char should exist and be a number.
-        const bool lhs_check =
-            (i > 0 && IsAlphabetOrNumber(char_scripts[i - 1]));
-        // JA_COMMA should be transformed to COMMA.
-        if (lhs_check) {
-          CharacterFormManager::GetCharacterFormManager()->ConvertPreeditString(
-              "，", &append_char);
-          DCHECK(!append_char.empty());
-        }
-        break;
-      }
-
+      case JA_COMMA:
       case JA_PERIOD: {
-        // "。" should be "．" if the previous character and the next
-        // character are both alphanumerics.
-        // Previous char should exist and be a number.
-        const bool lhs_check =
-            (i > 0 && IsAlphabetOrNumber(char_scripts[i - 1]));
-        // JA_PERIOD should be transformed to PERIOD.
-        if (lhs_check) {
-          CharacterFormManager::GetCharacterFormManager()->ConvertPreeditString(
-              "．", &append_char);
+        // Keep the existing Japanese punctuation rule. When it interprets
+        // a separator after a digit, let it follow an explicit digit width.
+        if (i > 0 && IsAlphabetOrNumber(char_scripts[i - 1])) {
+          const bool comma = char_scripts[i] == JA_COMMA;
+          const auto* manager = CharacterFormManager::GetCharacterFormManager();
+          if (char_scripts[i - 1] == NUMBER &&
+              manager->HasHalfWidthDigitOverride()) {
+            append_char = comma ? "," : ".";
+          } else {
+            manager->ConvertPreeditString(comma ? "，" : "．", &append_char);
+          }
           DCHECK(!append_char.empty());
         }
         break;

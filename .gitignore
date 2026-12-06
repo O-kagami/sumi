@@ -35,6 +35,8 @@ MODULE.bazel.lock
 
 # Visual Studio per-project settings
 /.vs/
+/out/sumi-settings/
+/out/sumi-ime-settings/
 
 # VSCode per-project settings
 .vscode/

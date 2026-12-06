@@ -932,6 +932,9 @@ bool NumberRewriter::RewriteOneSegment(const ConversionRequest& request,
 namespace {
 config::Config::CharacterForm GetConfiguredNumberCharacterForm(
     const ConversionRequest& request) {
+  if (request.config().sumi_half_width_digits()) {
+    return config::Config::HALF_WIDTH;
+  }
   for (const auto& rule : request.config().character_form_rules()) {
     if (rule.group() == "0") {
       return rule.conversion_character_form();

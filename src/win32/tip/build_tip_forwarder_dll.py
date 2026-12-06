@@ -66,6 +66,7 @@ import argparse
 import dataclasses
 import os
 import pathlib
+import platform
 import shutil
 import subprocess
 import tempfile
@@ -108,6 +109,7 @@ class ForwarderInfo:
     return {
         'Mozc': 'mozc_tip64x.dll',
         'GoogleJapaneseInput': 'GoogleIMEJaTIP64X.dll',
+        'Sumi': 'sumi_tip64x.dll',
     }[self.branding]
 
   @property
@@ -115,6 +117,7 @@ class ForwarderInfo:
     return {
         'Mozc': 'mozc_tip64.dll',
         'GoogleJapaneseInput': 'GoogleIMEJaTIP64.dll',
+        'Sumi': 'sumi_tip64.dll',
     }[self.branding]
 
   @property
@@ -122,6 +125,7 @@ class ForwarderInfo:
     return {
         'Mozc': 'mozc_tip64arm.dll',
         'GoogleJapaneseInput': 'GoogleIMEJaTIP64Arm.dll',
+        'Sumi': 'sumi_tip64arm.dll',
     }[self.branding]
 
   @property
@@ -129,6 +133,7 @@ class ForwarderInfo:
     return {
         'Mozc': 'Mozc TIP Module Forwarder',
         'GoogleJapaneseInput': 'Google 日本語入力 TIP モジュール フォワーダー',
+        'Sumi': 'Sumi TIP Module Forwarder',
     }[self.branding]
 
   @property
@@ -136,6 +141,7 @@ class ForwarderInfo:
     return {
         'Mozc': 'Mozc',
         'GoogleJapaneseInput': 'Google 日本語入力',
+        'Sumi': 'Sumi',
     }[self.branding]
 
   def get_def_file_content_for_x64(self) -> str:
@@ -152,7 +158,8 @@ class ForwarderInfo:
     original_file_name = self.forwarder_dll_name
     internal_name = str(pathlib.Path(original_file_name).stem)
     product_name = self.product_name
-    product_copyright = 'Google LLC'
+    # Keep the inherited upstream credit; identify Sumi as the publisher.
+    company_name = 'Sumi' if self.branding == 'Sumi' else 'Google LLC'
 
     return '\n'.join([
         '#include "winres.h"',
@@ -175,11 +182,11 @@ class ForwarderInfo:
         '    BEGIN',
         '        BLOCK "041104b0"',
         '        BEGIN',
-        f'            VALUE "CompanyName", "{product_copyright}"',
+        f'            VALUE "CompanyName", "{company_name}"',
         f'            VALUE "FileDescription", "{file_description}"',
         f'            VALUE "FileVersion", "{dot_separated_versoin}"',
         f'            VALUE "InternalName", "{internal_name}"',
-        f'            VALUE "LegalCopyright", "{product_copyright}"',
+        '            VALUE "LegalCopyright", "Google LLC"',
         f'            VALUE "OriginalFilename", "{original_file_name}"',
         f'            VALUE "ProductName", "{product_name}"',
         f'            VALUE "ProductVersion", "{dot_separated_versoin}"',
@@ -232,9 +239,9 @@ def build_on_windows(args: argparse.Namespace) -> None:
   version = mozc_version.MozcVersion(args.version_file)
   info = ForwarderInfo(branding=args.branding, version=version)
 
-  # Currently only x64 is supported as the host architecture.
-  # TODO: https://github.com/google/mozc/issues/1296 - Support ARM64 host.
-  env = vs_util.get_vs_env_vars('x64_arm64')
+  env = vs_util.get_vs_env_vars(
+      'arm64' if platform.machine().upper() == 'ARM64' else 'x64_arm64'
+  )
 
   dest = pathlib.Path(args.output)
   if dest.exists():
@@ -368,7 +375,7 @@ def parse_args() -> argparse.Namespace:
       '--branding',
       dest='branding',
       default='Mozc',
-      choices=['Mozc', 'GoogleJapaneseInput'],
+      choices=['Mozc', 'GoogleJapaneseInput', 'Sumi'],
       help='branding',
   )
   parser.add_argument(

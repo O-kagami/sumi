@@ -54,6 +54,7 @@
 #include "composer/english_input_exceptions.h"
 #include "composer/key_event_util.h"
 #include "composer/table.h"
+#include "config/sumi_input_modes.h"
 #include "engine/engine_converter_interface.h"
 #include "engine/engine_interface.h"
 #include "engine/pinned_candidate_store.h"
@@ -256,9 +257,13 @@ std::optional<uint32_t> ParseKeymapDelay(absl::string_view command) {
   return delay;
 }
 
-// Default live conversion debounce delay. The user-visible value is stored in
-// Config::live_conversion_delay_msec.
+// Keep a brief idle window so a burst of keystrokes doesn't convert on every
+// key. Only Sumi's default changes; explicit values (including zero) still win.
+#if defined(SUMI_IME_PREVIEW)
+constexpr uint32_t kDefaultLiveConversionDelayMillisec = 100;
+#else
 constexpr uint32_t kDefaultLiveConversionDelayMillisec = 228;
+#endif
 constexpr uint32_t kMaxLiveConversionDelayMillisec = 1000;
 
 // Default minimum composition length before live conversion is allowed.
@@ -1508,13 +1513,15 @@ void MarkPendingRomanTailOnPreedit(const composer::Composer& composer,
 
   if (value_length == pending_length) {
     last->set_is_pending_roman(true);
+    last->clear_is_converted();
     return;
   }
 
   // Splitting a conversion output segment is presentation-only.  Preserve the
-  // concatenated key/value, cursor, highlighted position, annotation, and every
-  // other segment field.  If the source key cannot be split at the same trailing
-  // character count, leave the converter-owned presentation untouched.
+  // concatenated key/value, cursor, highlighted position and annotation. The
+  // split-off tail is raw romaji, even when the stable prefix is converted.
+  // If the source key cannot be split at the same trailing character count,
+  // leave the converter-owned presentation untouched.
   if (pending_length > key_length) {
     return;
   }
@@ -1541,6 +1548,7 @@ void MarkPendingRomanTailOnPreedit(const composer::Composer& composer,
   pending_segment.set_value(pending_value);
   pending_segment.set_value_length(pending_length);
   pending_segment.set_is_pending_roman(true);
+  pending_segment.clear_is_converted();
   *preedit->add_segment() = std::move(pending_segment);
 }
 void RestorePreeditSegmentKeysForSymbolStyle(
@@ -1689,8 +1697,17 @@ void SwitchInputMode(const transliteration::TransliterationType mode,
 
 // Set input mode to the |composer| if the input mode of |composer| is not
 // the given |mode|.
-void ApplyCompositionMode(const commands::CompositionMode mode,
+void ApplyCompositionMode(commands::CompositionMode mode,
+                          [[maybe_unused]] const config::Config& preferences,
                           composer::Composer* composer) {
+#if defined(SUMI_IME_PREVIEW)
+ static_assert(commands::NUM_OF_COMPOSITIONS == config::kSumiInputModeCount);
+ if (mode != commands::DIRECT) {
+   mode = static_cast<commands::CompositionMode>(
+       config::ResolveSumiActiveInputMode(
+           preferences.sumi_enabled_input_modes(), mode));
+ }
+#endif
   switch (mode) {
     case commands::HIRAGANA:
       SwitchInputMode(transliteration::HIRAGANA, composer);
@@ -1710,6 +1727,16 @@ void ApplyCompositionMode(const commands::CompositionMode mode,
     default:
       LOG(DFATAL) << "ime on with invalid mode";
   }
+}
+
+bool AllowsInputMode([[maybe_unused]] const config::Config& preferences,
+                     [[maybe_unused]] commands::CompositionMode mode) {
+#if defined(SUMI_IME_PREVIEW)
+  return config::IsSumiInputModeEnabled(preferences.sumi_enabled_input_modes(),
+                                        mode);
+#else
+  return true;
+#endif
 }
 
 // Return true if the specified key event consists of any modifier key only.
@@ -1742,6 +1769,32 @@ bool IsPureSpaceKey(const commands::KeyEvent& key) {
   return true;
 }
 
+bool HasEnoughReadingForSuggestion(const composer::Composer& composer) {
+#if defined(SUMI_IME_PREVIEW)
+  constexpr size_t kMinReadingLength = 4;
+  // Count the reading used by prediction, not UTF-8 bytes or raw keypresses.
+  // A still-unresolved Roman prefix is not a reading.
+  return composer.GetLength() >= kMinReadingLength &&
+         !composer.IsPendingRomanInputAtCompositionStart() &&
+         Util::CharsLen(composer.GetQueryForPrediction()) >= kMinReadingLength;
+#else
+  return true;
+#endif
+}
+
+commands::CompositionMode ToCompositionMode(
+    transliteration::TransliterationType type);
+
+void RestoreAllowedInputMode([[maybe_unused]] ImeContext& context) {
+#if defined(SUMI_IME_PREVIEW)
+  const commands::CompositionMode mode =
+      ToCompositionMode(context.composer().GetComebackInputMode());
+  if (!AllowsInputMode(context.GetConfig(), mode)) {
+    ApplyCompositionMode(mode, context.GetConfig(), context.mutable_composer());
+  }
+#endif
+}
+
 // Set session state to the given state and also update related status.
 void SetSessionState(const ImeContext::State state, ImeContext* context) {
   const ImeContext::State prev_state = context->state();
@@ -1750,6 +1803,7 @@ void SetSessionState(const ImeContext::State state, ImeContext* context) {
     case ImeContext::DIRECT:
     case ImeContext::PRECOMPOSITION:
       context->mutable_composer()->Reset();
+      RestoreAllowedInputMode(*context);
       break;
     case ImeContext::CONVERSION:
       context->mutable_composer()->ResetInputMode();
@@ -2072,6 +2126,23 @@ void Session::MaybeSetUndoStatus(commands::Command* command) const {
   }
 }
 
+#if defined(SUMI_IME_PREVIEW)
+void Session::MarkManualConversion(commands::Output& output) const {
+  if (!output.has_preedit()) {
+    return;
+  }
+  // Both automatic conversion and Tab prediction can produce a highlighted
+  // preedit segment. Use the final converter state, not just the annotation
+  // or candidate window visibility, to identify manual segment editing.
+  if (context_->state() == ImeContext::CONVERSION && !live_conversion_active_ &&
+      context_->converter().CheckState(EngineConverterInterface::CONVERSION)) {
+    output.mutable_preedit()->set_is_manual_conversion(true);
+  } else {
+    output.mutable_preedit()->clear_is_manual_conversion();
+  }
+}
+#endif
+
 void Session::EnsureIMEIsOn() {
   if (context_->state() == ImeContext::DIRECT) {
     SetSessionState(ImeContext::PRECOMPOSITION, context_.get());
@@ -2141,6 +2212,9 @@ bool Session::SendCommand(commands::Command* command) {
         LOG(ERROR) << "Unknown mode: " << session_command.composition_mode();
         break;
     }
+#if defined(SUMI_IME_PREVIEW)
+    MarkManualConversion(*command->mutable_output());
+#endif
     MaybeSetUndoStatus(command);
     return result;
   }
@@ -2237,6 +2311,10 @@ bool Session::SendCommand(commands::Command* command) {
       break;
 
     case commands::SessionCommand::REQUEST_NWP: {
+      if (!HasEnoughReadingForSuggestion(context_->composer())) {
+        result = IgnoreStaleDelayedLiveConversion(command);
+        break;
+      }
       ConversionPreferences conversion_preferences =
           context_->converter().conversion_preferences();
       conversion_preferences.request_suggestion =
@@ -2264,6 +2342,9 @@ bool Session::SendCommand(commands::Command* command) {
     ClearZenzLiveCorrectionState();
   }
 
+#if defined(SUMI_IME_PREVIEW)
+  MarkManualConversion(*command->mutable_output());
+#endif
   MaybeSetUndoStatus(command);
   return result;
 }
@@ -2445,6 +2526,9 @@ bool Session::SendKey(commands::Command* command) {
     ClearZenzLiveCorrectionState();
   }
 
+#if defined(SUMI_IME_PREVIEW)
+  MarkManualConversion(*command->mutable_output());
+#endif
   MaybeSetUndoStatus(command);
   return result;
 }
@@ -3554,6 +3638,7 @@ bool Session::IMEOn(commands::Command* command) {
   SetSessionState(ImeContext::PRECOMPOSITION, context_.get());
   if (command->input().has_key() && command->input().key().has_mode()) {
     ApplyCompositionMode(command->input().key().mode(),
+                         context_->GetConfig(),
                          context_->mutable_composer());
   }
   OutputMode(command);
@@ -3567,6 +3652,16 @@ bool Session::IMEOnWhenAlreadyOn(commands::Command* command) {
   // An explicitly selected HALF_ASCII mode has no distinct comeback mode.
   if (composer.GetInputMode() == transliteration::HALF_ASCII &&
       composer.GetComebackInputMode() != composer.GetInputMode()) {
+#if defined(SUMI_IME_PREVIEW)
+    if (!AllowsInputMode(context_->GetConfig(), commands::HIRAGANA)) {
+      // The IME-on key still exits temporary ASCII if hiragana is disabled.
+      command->mutable_output()->set_consumed(true);
+      ApplyCompositionMode(ToCompositionMode(composer.GetComebackInputMode()),
+                           context_->GetConfig(), context_->mutable_composer());
+      OutputFromState(command);
+      return true;
+    }
+#endif
     return CompositionModeHiragana(command);
   }
   return DoNothing(command);
@@ -3605,6 +3700,7 @@ bool Session::MakeSureIMEOn(mozc::commands::Command* command) {
   if (command->input().has_command() &&
       command->input().command().has_composition_mode()) {
     ApplyCompositionMode(command->input().command().composition_mode(),
+                         context_->GetConfig(),
                          context_->mutable_composer());
   }
   OutputMode(command);
@@ -3634,6 +3730,7 @@ bool Session::MakeSureIMEOff(mozc::commands::Command* command) {
   if (command->input().has_command() &&
       command->input().command().has_composition_mode()) {
     ApplyCompositionMode(command->input().command().composition_mode(),
+                         context_->GetConfig(),
                          context_->mutable_composer());
   }
   OutputMode(command);
@@ -3772,6 +3869,11 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
   DCHECK(config);
   ClearUndoContext();
   context_->SetConfig(std::move(config));
+  // Don't change a composition the user is still editing. On commit or
+  // cancel, SetSessionState repairs its comeback mode before the next input.
+  if (context_->state() & (ImeContext::DIRECT | ImeContext::PRECOMPOSITION)) {
+    RestoreAllowedInputMode(*context_);
+  }
 }
 
 void Session::SetRequest(std::shared_ptr<const commands::Request> request) {
@@ -4524,7 +4626,7 @@ bool HasStaleRawInputRescue(const composer::Composer& before,
   return false;
 }
 
-bool ShouldSuppressShiftedAsciiAutoSuggestion(
+bool ShouldSuppressAutomaticSuggestion(
     const config::Config& config,
     const composer::Composer& composer);
 }  // namespace
@@ -4697,9 +4799,15 @@ bool Session::MaybeStartLiveConversionInternal(
   live_conversion_active_ = true;
   live_conversion_from_composition_ = true;
 
+#if defined(SUMI_IME_PREVIEW)
+  // Passive suggestions are attached below. Reserve the real conversion list
+  // for an explicit conversion action, including in replies to other keys.
+  context_->mutable_converter()->SetCandidateListVisible(false);
+#else
   // Keep the candidate list visible internally so that the Windows renderer is
   // updated.
   context_->mutable_converter()->SetCandidateListVisible(true);
+#endif
 
   Output(command);
 
@@ -4741,13 +4849,12 @@ bool Session::MaybeStartLiveConversionInternal(
   // materialized before any synchronous Zenz feedback fast-path can replace
   // the preedit. Otherwise a feedback hit skips Suggest() entirely and either
   // hides the suggestion or leaves a renderer-specific stale window behind.
-  const bool should_suppress_shifted_ascii_suggestion =
-      ShouldSuppressShiftedAsciiAutoSuggestion(context_->GetConfig(),
-                                               context_->composer());
+  const bool suppress_suggestion = ShouldSuppressAutomaticSuggestion(
+      context_->GetConfig(), context_->composer());
 
   live_conversion_holds_passive_suggestion_ = false;
 
-  if (should_suppress_shifted_ascii_suggestion) {
+  if (suppress_suggestion) {
     live_conversion_suggestion_candidate_window_.Clear();
     pending_live_conversion_suggestion_candidate_window_.Clear();
     live_conversion_suggestion_context_.reset();
@@ -8369,6 +8476,7 @@ bool Session::OutputZenzLiveCorrection(
       value,
       commands::Preedit::Segment::HIGHLIGHT,
       preedit);
+  preedit->mutable_segment(0)->set_is_converted(true);
 
   MarkPendingRomanTailOnPreedit(context_->composer(), preedit);
   preedit->set_cursor(Util::CharsLen(value));
@@ -9022,6 +9130,7 @@ bool Session::InsertCharacter(commands::Command* command) {
 
     if (!is_ascii_input_mode) {
       should_hold_pending_roman_suggestion =
+          HasEnoughReadingForSuggestion(composer_after_insert_for_suggestion) &&
           ShouldHoldSuggestionForPendingRoman(
               composer_after_insert_for_suggestion);
 
@@ -9359,7 +9468,8 @@ bool Session::IsFullWidthInsertSpace(const commands::Input& input) const {
 
     // Copy the current composer state just in case.
     composer::Composer temporary_composer = context_->composer();
-    ApplyCompositionMode(input.key().mode(), &temporary_composer);
+    ApplyCompositionMode(input.key().mode(), context_->GetConfig(),
+                         &temporary_composer);
     // Refer to this temporary composer in this method.
     return temporary_composer.GetInputMode();
   };
@@ -9905,9 +10015,12 @@ bool LooksLikeShiftedAsciiRomanizedSuggestionContext(
   return raw != composer.GetStringForPreedit();
 }
 
-bool ShouldSuppressShiftedAsciiAutoSuggestion(
+bool ShouldSuppressAutomaticSuggestion(
     const config::Config& config,
     const composer::Composer& composer) {
+  if (!HasEnoughReadingForSuggestion(composer)) {
+    return true;
+  }
   if (config.use_dictionary_suggest()) {
     return false;
   }
@@ -9919,12 +10032,21 @@ bool ShouldSuppressShiftedAsciiAutoSuggestion(
 bool Session::Suggest(const commands::Input& input) {
   composition_holds_passive_suggestion_ = false;
 
-  if (SuppressSuggestion(input)) {
-    return false;
-  }
-
-  if (ShouldSuppressShiftedAsciiAutoSuggestion(context_->GetConfig(),
-                                               context_->composer())) {
+  const bool suppress_for_input = SuppressSuggestion(input);
+  if (suppress_for_input ||
+      ShouldSuppressAutomaticSuggestion(context_->GetConfig(),
+                                        context_->composer())) {
+#if defined(SUMI_IME_PREVIEW)
+    // Invalidate the actual suggestion state as well as its window so that a
+    // candidate from before Backspace cannot still be selected.
+    if (context_->converter().CheckState(EngineConverterInterface::SUGGESTION)) {
+      context_->mutable_converter()->Cancel();
+    }
+#else
+    if (suppress_for_input) {
+      return false;
+    }
+#endif
     live_conversion_suggestion_candidate_window_.Clear();
     pending_live_conversion_suggestion_candidate_window_.Clear();
     live_conversion_suggestion_context_.reset();
@@ -10037,7 +10159,7 @@ bool Session::AttachPassiveSuggestionSnapshot(
   }
 
   if (SuppressSuggestion(input) ||
-      ShouldSuppressShiftedAsciiAutoSuggestion(
+      ShouldSuppressAutomaticSuggestion(
           context_->GetConfig(), context_->composer())) {
     snapshot->candidate_window.Clear();
     snapshot->context.reset();
@@ -10179,8 +10301,8 @@ bool Session::AttachLiveConversionSuggestionCandidateWindow(
     return false;
   }
 
-  if (ShouldSuppressShiftedAsciiAutoSuggestion(context_->GetConfig(),
-                                               context_->composer())) {
+  if (ShouldSuppressAutomaticSuggestion(context_->GetConfig(),
+                                        context_->composer())) {
     live_conversion_suggestion_candidate_window_.Clear();
     pending_live_conversion_suggestion_candidate_window_.Clear();
     live_conversion_suggestion_context_.reset();
@@ -10244,8 +10366,8 @@ bool Session::AttachCachedLiveConversionSuggestionCandidateWindow(
 
   output->clear_candidate_window();
 
-  if (ShouldSuppressShiftedAsciiAutoSuggestion(context_->GetConfig(),
-                                               context_->composer())) {
+  if (ShouldSuppressAutomaticSuggestion(context_->GetConfig(),
+                                        context_->composer())) {
     live_conversion_suggestion_candidate_window_.Clear();
     pending_live_conversion_suggestion_candidate_window_.Clear();
     live_conversion_suggestion_context_.reset();
@@ -10431,6 +10553,9 @@ bool Session::TranslateHalfASCII(commands::Command* command) {
 }
 
 bool Session::CompositionModeHiragana(commands::Command* command) {
+  if (!AllowsInputMode(context_->GetConfig(), commands::HIRAGANA)) {
+    return DoNothing(command);
+  }
   command->mutable_output()->set_consumed(true);
   EnsureIMEIsOn();
 
@@ -10468,6 +10593,9 @@ bool Session::CompositionModeHiragana(commands::Command* command) {
 }
 
 bool Session::CompositionModeFullKatakana(commands::Command* command) {
+  if (!AllowsInputMode(context_->GetConfig(), commands::FULL_KATAKANA)) {
+    return DoNothing(command);
+  }
   command->mutable_output()->set_consumed(true);
   EnsureIMEIsOn();
   // The temporary mode should not be overridden.
@@ -10477,6 +10605,9 @@ bool Session::CompositionModeFullKatakana(commands::Command* command) {
 }
 
 bool Session::CompositionModeHalfKatakana(commands::Command* command) {
+  if (!AllowsInputMode(context_->GetConfig(), commands::HALF_KATAKANA)) {
+    return DoNothing(command);
+  }
   command->mutable_output()->set_consumed(true);
   EnsureIMEIsOn();
   // The temporary mode should not be overridden.
@@ -10486,6 +10617,9 @@ bool Session::CompositionModeHalfKatakana(commands::Command* command) {
 }
 
 bool Session::CompositionModeFullASCII(commands::Command* command) {
+  if (!AllowsInputMode(context_->GetConfig(), commands::FULL_ASCII)) {
+    return DoNothing(command);
+  }
   command->mutable_output()->set_consumed(true);
   EnsureIMEIsOn();
   // The temporary mode should not be overridden.
@@ -10495,6 +10629,9 @@ bool Session::CompositionModeFullASCII(commands::Command* command) {
 }
 
 bool Session::CompositionModeHalfASCII(commands::Command* command) {
+  if (!AllowsInputMode(context_->GetConfig(), commands::HALF_ASCII)) {
+    return DoNothing(command);
+  }
   command->mutable_output()->set_consumed(true);
   EnsureIMEIsOn();
   // The temporary mode should not be overridden.
@@ -10510,33 +10647,24 @@ bool Session::CompositionModeSwitchKanaType(commands::Command* command) {
 
   command->mutable_output()->set_consumed(true);
 
-  transliteration::TransliterationType current_type =
+  const transliteration::TransliterationType current_type =
       context_->composer().GetInputMode();
-  transliteration::TransliterationType next_type;
-
-  switch (current_type) {
-    case transliteration::HIRAGANA:
-      next_type = transliteration::FULL_KATAKANA;
-      break;
-
-    case transliteration::FULL_KATAKANA:
-      next_type = transliteration::HALF_KATAKANA;
-      break;
-
-    case transliteration::HALF_KATAKANA:
-      next_type = transliteration::HIRAGANA;
-      break;
-
-    case transliteration::HALF_ASCII:
-    case transliteration::FULL_ASCII:
-      next_type = current_type;
-      break;
-
-    default:
-      LOG(ERROR) << "Unknown input mode: " << current_type;
-      // don't change input mode
-      next_type = current_type;
-      break;
+  auto next_type = current_type;
+  constexpr transliteration::TransliterationType kKanaCycle[] = {
+      transliteration::HIRAGANA, transliteration::FULL_KATAKANA,
+      transliteration::HALF_KATAKANA};
+  for (size_t i = 0; i < std::size(kKanaCycle); ++i) {
+    if (kKanaCycle[i] != current_type) {
+      continue;
+    }
+    for (size_t step = 1; step < std::size(kKanaCycle); ++step) {
+      const auto candidate = kKanaCycle[(i + step) % std::size(kKanaCycle)];
+      if (AllowsInputMode(context_->GetConfig(), ToCompositionMode(candidate))) {
+        next_type = candidate;
+        break;
+      }
+    }
+    break;
   }
 
   // The temporary mode should not be overridden.
@@ -10693,7 +10821,7 @@ bool Session::Convert(commands::Command* command) {
   CancelPendingLiveConversion();
   command->mutable_output()->set_consumed(true);
   const std::string composition = context_->composer().GetQueryForConversion();
-  const bool should_show_candidate_window_on_initial_conversion =
+  bool should_show_candidate_window_on_initial_conversion =
       context_->state() == ImeContext::COMPOSITION &&
       ((context_->GetConfig().show_candidate_window_on_initial_conversion() &&
         !context_->GetConfig().use_live_conversion()) ||
@@ -10701,6 +10829,18 @@ bool Session::Convert(commands::Command* command) {
         context_->GetConfig().use_zip_code_conversion() &&
         (composition.size() == 7 || composition.size() == 8) &&
         HasExplicitPostalCodeToken(composition)));
+#if defined(SUMI_IME_PREVIEW)
+  // Space requests the candidate list even for a short reading and even
+  // before delayed live conversion has fired. Keep other key bindings intact.
+  const bool from_composition = context_->state() == ImeContext::COMPOSITION;
+  const bool space = IsPureSpaceKey(command->input().key());
+  const bool keep_short_list_closed =
+      from_composition && !space &&
+      !HasEnoughReadingForSuggestion(context_->composer());
+  should_show_candidate_window_on_initial_conversion =
+      should_show_candidate_window_on_initial_conversion ||
+      (from_composition && space);
+#endif
 
   // TODO(komatsu): Make a function like ConvertOrSpace.
   // Handle a space key on the ASCII composition mode.
@@ -10753,6 +10893,13 @@ bool Session::Convert(commands::Command* command) {
   // Re-conversion supersedes the hiragana choice implied by an earlier Cancel.
   ClearPendingRerankedPreeditCommitAfterConvertCancel();
   SetSessionState(ImeContext::CONVERSION, context_.get());
+#if defined(SUMI_IME_PREVIEW)
+  if (keep_short_list_closed) {
+    // Convert() can make spelling corrections visible on its own.
+    context_->mutable_converter()->SetCandidateListVisible(false);
+    should_show_candidate_window_on_initial_conversion = false;
+  }
+#endif
   if (should_show_candidate_window_on_initial_conversion) {
     context_->mutable_converter()->SetCandidateListVisible(true);
   }
@@ -11093,6 +11240,11 @@ bool Session::ConvertCancel(commands::Command* command) {
 bool Session::PredictAndConvertFromLiveConversion(commands::Command* command) {
   DCHECK(command);
 
+  if (!HasEnoughReadingForSuggestion(context_->composer()) &&
+      !IsPureSpaceKey(command->input().key())) {
+    return IgnoreStaleDelayedLiveConversion(command);
+  }
+
   if (FocusDisplayedPassiveSuggestion(command)) {
     return true;
   }
@@ -11133,6 +11285,12 @@ bool Session::PredictAndConvertFromLiveConversion(commands::Command* command) {
 }
 
 bool Session::PredictAndConvert(commands::Command* command) {
+  if (context_->state() != ImeContext::CONVERSION &&
+      !HasEnoughReadingForSuggestion(context_->composer()) &&
+      !IsPureSpaceKey(command->input().key())) {
+    return IgnoreStaleDelayedLiveConversion(command);
+  }
+
   if (FocusDisplayedPassiveSuggestion(command)) {
     return true;
   }

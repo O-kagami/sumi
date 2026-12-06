@@ -197,6 +197,47 @@ TEST_F(RendererServerTest, AppliesIndependentFontWeightsWithNormalization) {
   EXPECT_EQ(900u, RendererStyleHandler::GetRubyWindowStyle().font_weight);
 }
 
+#if defined(SUMI_IME_PREVIEW)
+TEST_F(RendererServerTest, SumiCandidatePalettePreservesCustomOverrides) {
+  using Config = config::Config;
+  using StyleType = RendererStyleHandler::RendererStyleType;
+  Config input = config::ConfigHandler::DefaultConfig();
+  input.set_suggest_window_color_theme(Config::RENDERER_WINDOW_COLOR_DARK);
+  ASSERT_TRUE(config::ConfigHandler::SetConfig(input));
+  {
+    TestRendererServer server;
+    RendererStyle style;
+    ASSERT_TRUE(RendererStyleHandler::GetRendererStyleForWindowType(
+        StyleType::kSuggestion, &style));
+    EXPECT_EQ(style.candidate_style().background_color().r(), 0x2b);
+    EXPECT_EQ(style.shortcut_style().foreground_color().r(), 0xa6);
+    EXPECT_EQ(style.footer_style().foreground_color().r(), 0xca);
+    EXPECT_EQ(style.focused_background_color().r(), 0x38);
+    EXPECT_EQ(style.focused_border_color().b(), 0xf3);
+    EXPECT_EQ(RendererStyleHandler::GetCandidateWindowCornerRadius(
+                  StyleType::kSuggestion),
+              kSumiCandidateCornerRadiusDip);
+  }
+
+  input.set_suggest_window_color_theme(Config::RENDERER_WINDOW_COLOR_CUSTOM);
+  input.mutable_suggest_window_custom_color_palette()->set_background_color(
+      0x643c20);
+  input.set_suggest_window_custom_corner_radius(0);
+  ASSERT_TRUE(config::ConfigHandler::SetConfig(input));
+  TestRendererServer server;
+  RendererStyle style;
+  ASSERT_TRUE(RendererStyleHandler::GetRendererStyleForWindowType(
+      StyleType::kSuggestion, &style));
+  const auto& background = style.candidate_style().background_color();
+  EXPECT_EQ(background.r(), 0x64);
+  EXPECT_EQ(background.g(), 0x3c);
+  EXPECT_EQ(background.b(), 0x20);
+  EXPECT_EQ(RendererStyleHandler::GetCandidateWindowCornerRadius(
+                StyleType::kSuggestion),
+            0u);
+}
+#endif
+
 TEST_F(RendererServerTest, UsesWindowEffectDefaultsWhenFieldsAreAbsent) {
   config::Config input = config::ConfigHandler::DefaultConfig();
   input.clear_candidate_window_shadow_size();

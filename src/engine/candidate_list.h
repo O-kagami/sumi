@@ -65,6 +65,10 @@ enum Attribute {
   LOWER = 64,
   CAPITALIZED = 128,
   ASIS = 256,
+  // Candidate deduplication merges attributes. Keep ASCII width as a single
+  // attribute so that full-width kana cannot supply a width for half-width ASCII.
+  ASCII_HALF_WIDTH = 512,
+  ASCII_FULL_WIDTH = 1024,
 };
 
 using Attributes = uint32_t;

@@ -93,6 +93,8 @@ TEST(EngineOutputTest, FillPreeditMarksOnlyPendingRomanTail) {
   ASSERT_EQ(preedit.segment_size(), 2);
   EXPECT_FALSE(preedit.segment(0).is_pending_roman());
   EXPECT_TRUE(preedit.segment(1).is_pending_roman());
+  EXPECT_FALSE(preedit.segment(0).is_converted());
+  EXPECT_FALSE(preedit.segment(1).is_converted());
   EXPECT_EQ(preedit.segment(1).value_length(), 1);
   EXPECT_EQ(preedit.segment(0).value() + preedit.segment(1).value(),
             TextNormalizer::NormalizeText(composer.GetStringForPreedit()));
@@ -1043,9 +1045,14 @@ TEST(EngineOutputTest, FillConversion_MultiSegmentSpan) {
   {
     commands::Preedit preedit;
     output::FillConversion(segments, 0, 0, &preedit);
-    EXPECT_EQ(preedit.segment_size(), 2);
+    ASSERT_EQ(preedit.segment_size(), 2);
     EXPECT_EQ(preedit.segment(0).value(), "私");
     EXPECT_EQ(preedit.segment(1).value(), "は");
+    // The unfocused segment is converted even if the value equals the reading.
+    EXPECT_TRUE(preedit.segment(0).is_converted());
+    EXPECT_TRUE(preedit.segment(1).is_converted());
+    EXPECT_EQ(preedit.segment(1).annotation(),
+              commands::Preedit::Segment::UNDERLINE);
   }
 
   // When candidate 1 (converted_segment_count = 2) is selected: only 1 segment

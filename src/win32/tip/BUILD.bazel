@@ -186,6 +186,24 @@ mozc_win32_cc_prod_binary(
     ],
 )
 
+mozc_win32_cc_prod_binary(
+    name = "tip_client_smoke_x86",
+    srcs = ["tip_client_smoke.cc"],
+    config_compatible_with = select({
+        "//:sumi_ime_preview": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    executable_name_map = {"Mozc": "tip_client_smoke_x86.exe"},
+    platform = "//:windows-x86_32",
+    static_crt = True,
+    tags = MOZC_TAGS.WIN_ONLY,
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = [
+        "//base/win32:scoped_com",
+        "//win32/base:tsf_profile",
+    ],
+)
+
 genrule(
     name = "mozc_tip64x",
     srcs = [
@@ -205,6 +223,21 @@ genrule(
     visibility = ["//win32/installer:__subpackages__"],  # Scheuklappen: keep
 )
 
+genrule(
+    name = "sumi_tip64x",
+    srcs = ["//base:mozc_version_txt"],
+    outs = ["sumi_tip64x.dll"],
+    cmd = " ".join([
+        "$(location :build_tip_forwarder_dll)",
+        "--output=$@",
+        "--version_file=$(location //base:mozc_version_txt)",
+        "--branding=Sumi",
+    ]),
+    target_compatible_with = ["@platforms//os:windows", "@platforms//cpu:arm64"],
+    tools = [":build_tip_forwarder_dll"],
+    visibility = ["//win32/installer:__subpackages__"],
+)
+
 mozc_win32_resource_from_template(
     name = "mozc_tip_resource",
     src = "tip_resource.rc",
@@ -212,7 +245,10 @@ mozc_win32_resource_from_template(
         "tip_resource.h",
         "//data/images/win:icons",
         "//win32/base:display_name_resource_h_for_rc",
-    ],
+    ] + select({
+        "//:sumi_ime_preview": ["//data/images/win:sumi_icons"],
+        "//conditions:default": [],
+    }),
     tags = MOZC_TAGS.WIN_ONLY,
     target_compatible_with = ["@platforms//os:windows"],
 )
@@ -279,15 +315,21 @@ mozc_cc_library(
         "//base/win32:com_implements",
         "//base/win32:hresult",
         "//base/win32:hresultor",
+        "//config:config_handler",
+        "//config:sumi_input_modes",
         "//protocol:commands_cc_proto",
         "//win32/base:msctf_dll",  # buildcleaner: keep
+        "//win32/base:sumi_mode_icon_notification",
         "//win32/base:win32_window_util",
         "@com_google_absl//absl/base",
         "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/functional:any_invocable",
         "@com_google_absl//absl/log",
         "@com_microsoft_wil//:wil",
-    ],
+    ] + select({
+        "//:sumi_ime_preview": ["//win32/base:sumi_diagnostic_log"],
+        "//conditions:default": [],
+    }),
 )
 
 mozc_cc_library(
@@ -463,7 +505,16 @@ mozc_cc_library(
         "@com_google_absl//absl/base",
         "@com_google_absl//absl/base:core_headers",
         "@com_microsoft_wil//:wil",
-    ],
+    ] + select({
+        "//:sumi_ime_preview": [
+            "//config:config_handler",
+            "//config:sumi_font_catalog",
+            "//protocol:config_cc_proto",
+            "//win32/base:sumi_bundled_font",
+            "//win32/base:sumi_diagnostic_log",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 mozc_cc_library(
@@ -482,6 +533,37 @@ mozc_cc_library(
         "//protocol:commands_cc_proto",
         "//win32/base:msctf_dll",  # buildcleaner: keep
         "@com_google_absl//absl/log",
+        "@com_microsoft_wil//:wil",
+    ] + select({
+        "//:sumi_ime_preview": ["//win32/base:sumi_diagnostic_log"],
+        "//conditions:default": [],
+    }),
+)
+
+mozc_cc_test(
+    name = "sumi_mode_icon_test",
+    size = "small",
+    srcs = ["sumi_mode_icon_test.cc"],
+    features = features_gdi(),
+    tags = MOZC_TAGS.WIN_ONLY,
+    target_compatible_with = select({
+        "//:sumi_ime_preview": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        ":mozc_tip_resource",
+        ":tip_dll_module",
+        ":tip_lang_bar_callback",
+        ":tip_lang_bar_menu",
+        ":tip_resource",
+        "//base:config_file_stream",
+        "//bazel/win32:user32",
+        "//config:config_handler",
+        "//config:sumi_font_catalog",
+        "//protocol:config_cc_proto",
+        "//testing:gunit_main",
+        "//testing:mozctest",
+        "//win32/base:text_icon",
         "@com_microsoft_wil//:wil",
     ],
 )
@@ -709,6 +791,7 @@ mozc_cc_library(
         ":tip_ui_element_manager",
         "//client",
         "//client:client_interface",
+        "//config:config_handler",
         "//protocol:commands_cc_proto",
         "//win32/base:config_snapshot",
         "//win32/base:deleter",
@@ -759,6 +842,48 @@ mozc_cc_library(
 )
 
 mozc_cc_library(
+    name = "sumi_preedit_underlines",
+    srcs = ["sumi_preedit_underlines.cc"],
+    hdrs = ["sumi_preedit_underlines.h"],
+    tags = MOZC_TAGS.WIN_ONLY,
+    target_compatible_with = select({
+        "//:sumi_ime_preview": ["@platforms//os:windows"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        ":tip_display_attributes",
+        ":tip_range_util",
+        "//base/win32:wide_char",
+        "//bazel/win32:user32",
+        "//config:sumi_underline_level",
+        "//protocol:commands_cc_proto",
+        "//protocol:config_cc_proto",
+        "//protocol:renderer_cc_proto",
+        "@com_google_absl//absl/functional:function_ref",
+        "@com_google_absl//absl/types:span",
+        "@com_microsoft_wil//:wil",
+    ],
+)
+
+mozc_cc_test(
+    name = "sumi_preedit_underlines_test",
+    srcs = ["sumi_preedit_underlines_test.cc"],
+    tags = MOZC_TAGS.WIN_ONLY,
+    target_compatible_with = select({
+        "//:sumi_ime_preview": ["@platforms//os:windows"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        ":sumi_preedit_underlines",
+        ":tip_display_attributes",
+        "//protocol:commands_cc_proto",
+        "//protocol:config_cc_proto",
+        "//protocol:renderer_cc_proto",
+        "//testing:gunit_main",
+    ],
+)
+
+mozc_cc_library(
     # TODO(yuryu): Fix cyclic dependency between tip_ui_handler*.cc.
     name = "tip_ui_handler_impl",
     srcs = [
@@ -796,7 +921,13 @@ mozc_cc_library(
         "//win32/base:input_state",
         "@com_google_absl//absl/log:check",
         "@com_microsoft_wil//:wil",
-    ],
+    ] + select({
+        "//:sumi_ime_preview": [
+            ":sumi_preedit_underlines",
+            ":tip_display_attributes",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 mozc_cc_library(
@@ -857,7 +988,10 @@ mozc_cc_library(
         "//win32/base:string_util",
         "@com_google_absl//absl/log:check",
         "@com_microsoft_wil//:wil",
-    ],
+    ] + select({
+        "//:sumi_ime_preview": [":sumi_preedit_underlines"],
+        "//conditions:default": [],
+    }),
 )
 
 mozc_cc_library(
@@ -868,10 +1002,15 @@ mozc_cc_library(
     target_compatible_with = ["@platforms//os:windows"],
     deps = [
         ":tip_dll_module",
+        "//base:util",
         "//base/win32:com",
+        "//base/win32:wide_char",
         "//config:config_handler",
+        "//config:sumi_underline_level",
+        "//protocol:commands_cc_proto",
         "//protocol:config_cc_proto",
         "@com_google_absl//absl/base:nullability",
+        "@com_google_absl//absl/functional:function_ref",
     ],
 )
 
@@ -969,6 +1108,7 @@ mozc_cc_test(
     tags = MOZC_TAGS.WIN_ONLY,
     target_compatible_with = ["@platforms//os:windows"],
     deps = [
+        ":tip_display_attributes",
         ":tip_enum_display_attributes",
         "//testing:gunit_main",
         "@com_microsoft_wil//:wil",

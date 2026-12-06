@@ -39,6 +39,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "absl/log/log.h"
@@ -58,15 +59,16 @@ RGBQUAD ToRGBQuad(DWORD color_ref) {
   return rgbquad;
 }
 
-void DrawPrivacyShield(HDC dc, int bitmap_width, int bitmap_height) {
+void DrawPrivacyShield(HDC dc, int bitmap_width, int bitmap_height,
+                       bool compact = false) {
   if (dc == nullptr || bitmap_width < 8 || bitmap_height < 8) {
     return;
   }
 
   const int shield_width =
-      std::clamp(bitmap_width * 7 / 16, 6, bitmap_width);
+      std::clamp(bitmap_width * (compact ? 5 : 7) / 16, 6, bitmap_width);
   const int shield_height =
-      std::clamp(bitmap_height * 8 / 16, 7, bitmap_height);
+      std::clamp(bitmap_height * (compact ? 5 : 8) / 16, 7, bitmap_height);
   const int left = bitmap_width - shield_width;
   const int top = bitmap_height - shield_height;
   const int right = bitmap_width - 1;
@@ -461,6 +463,86 @@ HICON CreateAdaptiveIconInternal(
   output_info.hbmMask = adaptive_mask.get();
   return ::CreateIconIndirect(&output_info);
 }
+
+bool DrawModeGlyphs(HDC dc, int box_size, const std::wstring& text, int length,
+                    std::wstring_view fontname, uint32_t size_percent,
+                    int font_weight) {
+  // Fit ink, not the font's em square: Latin letters and full-width kana
+  // occupy different fractions of that square. Leave subpixel clearance
+  // even at the largest setting and center the ink inside the shell's slot.
+  const int max_ink = box_size - 2;
+  constexpr int kDefaultInkPercent = 92;
+  const int target = std::min(
+      max_ink, ::MulDiv(box_size, kDefaultInkPercent * size_percent, 10000));
+  constexpr MAT2 kIdentity = {{0, 1}, {0, 0}, {0, 0}, {0, 1}};
+  std::vector<WORD> glyphs(length);
+  std::vector<int> advances(length);
+
+  LOGFONTW font{};
+  font.lfHeight = -box_size;
+  font.lfWeight = font_weight;
+  font.lfCharSet = DEFAULT_CHARSET;
+  font.lfQuality = NONANTIALIASED_QUALITY;
+  std::copy(fontname.begin(), fontname.end(), font.lfFaceName);
+
+  // Measure at a reference size, then at the scaled size. A final correction
+  // is allowed if font hinting rounded the ink past the available extent.
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    const wil::unique_hfont face(::CreateFontIndirectW(&font));
+    if (!face) {
+      return false;
+    }
+    const auto old_font = wil::SelectObject(dc, face.get());
+    if (::GetGlyphIndicesW(dc, text.c_str(), length, glyphs.data(),
+                           GGI_MARK_NONEXISTING_GLYPHS) == GDI_ERROR) {
+      return false;
+    }
+    RECT ink{};
+    LONG pen_x = 0;
+    for (int i = 0; i < length; ++i) {
+      GLYPHMETRICS metrics{};
+      if (glyphs[i] == 0xFFFF ||
+          ::GetGlyphOutlineW(dc, glyphs[i], GGO_METRICS | GGO_GLYPH_INDEX,
+                             &metrics, 0, nullptr, &kIdentity) == GDI_ERROR) {
+        return false;
+      }
+      const LONG left = pen_x + metrics.gmptGlyphOrigin.x;
+      const LONG top = -metrics.gmptGlyphOrigin.y;
+      const RECT glyph{left, top, left + static_cast<LONG>(metrics.gmBlackBoxX),
+                       top + static_cast<LONG>(metrics.gmBlackBoxY)};
+      ::UnionRect(&ink, &ink, &glyph);
+      advances[i] = metrics.gmCellIncX;
+      pen_x += advances[i];
+    }
+    const LONG width = ink.right - ink.left;
+    const LONG height = ink.bottom - ink.top;
+    const LONG extent = std::max(width, height);
+    if (extent <= 0) {
+      return false;
+    }
+    if (attempt == 0 || extent > max_ink) {
+      const int limit = attempt == 0 ? target : max_ink - 1;
+      const int fitted_height =
+          -std::max(1, ::MulDiv(-font.lfHeight, limit, extent));
+      if (fitted_height != font.lfHeight) {
+        font.lfHeight = fitted_height;
+        continue;
+      }
+    }
+    if (extent > max_ink) {
+      return false;
+    }
+
+    ::SetTextAlign(dc, TA_LEFT | TA_BASELINE | TA_NOUPDATECP);
+    ::SetBkMode(dc, TRANSPARENT);
+    ::SetTextColor(dc, RGB(255, 255, 255));
+    return ::ExtTextOutW(dc, (box_size - width) / 2 - ink.left,
+                         (box_size - height) / 2 - ink.top, ETO_GLYPH_INDEX,
+                         nullptr, reinterpret_cast<const wchar_t*>(glyphs.data()),
+                         length, advances.data()) != FALSE;
+  }
+  return false;
+}
 }  // namespace
 
 // static
@@ -479,5 +561,104 @@ HICON TextIcon::CreateAdaptiveIconWithPrivacyShield(
   return CreateAdaptiveIconInternal(width, height, text, fontname, text_color,
                                     true);
 }
+
+// static
+HICON TextIcon::CreateAntialiasedIcon(int size, absl::string_view text,
+                                     std::wstring_view fontname,
+                                     COLORREF text_color, bool privacy_shield,
+                                     uint32_t size_percent, int font_weight) {
+  if (size < 8 || size > 256 || fontname.empty() ||
+      fontname.size() >= LF_FACESIZE || text.empty() ||
+      size_percent == 0 || size_percent > 200) {
+    return nullptr;
+  }
+  const std::wstring wide_text = Utf8ToWide(text);
+  int length = 0;
+  if (wide_text.empty() || !SafeCast(wide_text.size(), length)) {
+    return nullptr;
+  }
+
+  auto make_dib = [](int side, void** pixels) {
+    BITMAPINFO info = {};
+    info.bmiHeader.biSize = sizeof(info.bmiHeader);
+    info.bmiHeader.biWidth = side;
+    info.bmiHeader.biHeight = -side;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    return wil::unique_hbitmap(
+        ::CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, pixels, nullptr, 0));
+  };
+
+  // Supersampling gives even 16 px icons grayscale coverage, regardless of
+  // the font's small-size smoothing rules or the user's ClearType settings.
+  constexpr int kSamples = 4;
+  const int raster_size = size * kSamples;
+  void* raster_pixels = nullptr;
+  wil::unique_hbitmap raster = make_dib(raster_size, &raster_pixels);
+  wil::unique_hdc dc(::CreateCompatibleDC(nullptr));
+  if (!raster || !raster_pixels || !dc) {
+    return nullptr;
+  }
+  ::memset(raster_pixels, 0,
+           static_cast<size_t>(raster_size) * raster_size * sizeof(RGBQUAD));
+
+  {
+    const auto old_bitmap = wil::SelectObject(dc.get(), raster.get());
+    const int text_box = privacy_shield ? raster_size * 3 / 4 : raster_size;
+    if (!DrawModeGlyphs(dc.get(), text_box, wide_text, length, fontname,
+                        size_percent, font_weight)) {
+      return nullptr;
+    }
+    if (privacy_shield) {
+      DrawPrivacyShield(dc.get(), raster_size, raster_size, /*compact=*/true);
+    }
+    ::GdiFlush();
+  }
+
+  void* color_pixels = nullptr;
+  wil::unique_hbitmap color = make_dib(size, &color_pixels);
+  if (!color || !color_pixels) {
+    return nullptr;
+  }
+  const auto* samples = static_cast<const RGBQUAD*>(raster_pixels);
+  auto* pixels = static_cast<RGBQUAD*>(color_pixels);
+  // An AND mask is needed for callers that ask Windows to draw only the mask.
+  const int mask_stride = ((size + 15) / 16) * 2;
+  std::vector<uint8_t> mask_bits(size * mask_stride, 0);
+  for (int y = 0; y < size; ++y) {
+    for (int x = 0; x < size; ++x) {
+      unsigned sum = 0;
+      for (int sy = 0; sy < kSamples; ++sy) {
+        for (int sx = 0; sx < kSamples; ++sx) {
+          sum += samples[(y * kSamples + sy) * raster_size + x * kSamples + sx]
+                     .rgbRed;
+        }
+      }
+      constexpr int kArea = kSamples * kSamples;
+      const unsigned alpha = (sum + kArea / 2) / kArea;
+      auto premultiply = [alpha](BYTE channel) {
+        return static_cast<BYTE>((channel * alpha + 127) / 255);
+      };
+      pixels[y * size + x] = {premultiply(GetBValue(text_color)),
+                              premultiply(GetGValue(text_color)),
+                              premultiply(GetRValue(text_color)),
+                              static_cast<BYTE>(alpha)};
+      if (alpha == 0) {
+        mask_bits[y * mask_stride + x / 8] |= 0x80u >> (x & 7);
+      }
+    }
+  }
+  const wil::unique_hbitmap mask(
+      ::CreateBitmap(size, size, 1, 1, mask_bits.data()));
+  if (!mask) {
+    return nullptr;
+  }
+  ICONINFO info = {};
+  info.fIcon = TRUE;
+  info.hbmColor = color.get();
+  info.hbmMask = mask.get();
+  return ::CreateIconIndirect(&info);
+}
+
 }  // namespace win32
 }  // namespace mozc

@@ -60,6 +60,42 @@ mozc_cc_test(
 )
 
 mozc_cc_library(
+    name = "config_command",
+    srcs = ["config_command.cc"],
+    hdrs = ["config_command.h"],
+    visibility = ["//:__subpackages__"],
+    deps = [
+        ":config_handler",
+        "//protocol:commands_cc_proto",
+        "//protocol:config_cc_proto",
+    ],
+)
+
+mozc_cc_library(
+    name = "sumi_mode_icon_size",
+    hdrs = ["sumi_mode_icon_size.h"],
+    visibility = ["//:__subpackages__"],
+)
+
+mozc_cc_library(
+    name = "sumi_underline_level",
+    hdrs = ["sumi_underline_level.h"],
+    visibility = ["//:__subpackages__"],
+)
+
+mozc_cc_library(
+    name = "sumi_font_catalog",
+    hdrs = ["sumi_font_catalog.h"],
+    visibility = ["//:__subpackages__"],
+)
+
+mozc_cc_library(
+    name = "sumi_input_modes",
+    hdrs = ["sumi_input_modes.h"],
+    visibility = ["//:__subpackages__"],
+)
+
+mozc_cc_library(
     name = "config_handler",
     srcs = ["config_handler.cc"],
     hdrs = ["config_handler.h"],
@@ -69,10 +105,15 @@ mozc_cc_library(
     ],
     deps = [
         ":roman_table_presets",
+        ":sumi_font_catalog",
+        ":sumi_input_modes",
+        ":sumi_mode_icon_size",
+        ":sumi_underline_level",
         "//base:clock",
         "//base:config_file_stream",
         "//base:hash",
         "//base:port",
+        "//base:random",
         "//base:system_util",
         "//base:thread",
         "//base:version",
@@ -99,6 +140,7 @@ mozc_cc_test(
     data = ["//data/test/config:config_test_data"],
     deps = [
         ":config_handler",
+        ":sumi_input_modes",
         "//base:clock",
         "//base:clock_mock",
         "//base:file_util",

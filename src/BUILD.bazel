@@ -169,6 +169,23 @@ platform(
     ],
 )
 
+# Local, ARM64-first trial. The legacy installer is not compatible with this
+# identity; it still contains the Mozkey installation and upgrade rules.
+config_setting(
+    name = "sumi_ime_preview",
+    constraint_values = ["@platforms//os:windows"],
+    define_values = {"SUMI_IME_PREVIEW": "1"},
+)
+
+config_setting(
+    name = "sumi_msix_input_test",
+    constraint_values = ["@platforms//os:windows"],
+    define_values = {
+        "SUMI_IME_PREVIEW": "1",
+        "SUMI_MSIX_INPUT_TEST": "1",
+    },
+)
+
 # Special target so as to define special macros for each platforms.
 # Don't depend on this directly. Use mozc_cc_(library|binary|test) rule instead.
 cc_library(
@@ -240,6 +257,12 @@ cc_library(
         off = ["NO_USAGE_REWRITER"],
     ) + select({
         ":dev_channel": ["CHANNEL_DEV=1"],
+        "//conditions:default": [],
+    }) + select({
+        ":sumi_ime_preview": ["SUMI_IME_PREVIEW"],
+        "//conditions:default": [],
+    }) + select({
+        ":sumi_msix_input_test": ["SUMI_MSIX_INPUT_TEST"],
         "//conditions:default": [],
     }),
 )

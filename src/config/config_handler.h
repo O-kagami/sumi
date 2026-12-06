@@ -32,6 +32,7 @@
 #ifndef MOZC_CONFIG_CONFIG_HANDLER_H_
 #define MOZC_CONFIG_CONFIG_HANDLER_H_
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -67,8 +68,20 @@ class ConfigHandler {
   // updated asynchronously.
   static std::shared_ptr<const config::Config> GetSharedConfig();
 
-  // Sets config.
-  static void SetConfig(Config config);
+  // Stores and publishes a normalized config. On a write failure, returns
+  // false and leaves the active config unchanged.
+  static bool SetConfig(Config config);
+
+  struct Snapshot {
+    std::shared_ptr<const Config> config;
+    uint64_t revision;
+  };
+
+  // Settings reads and writes use the same revision as the active snapshot.
+  // A revision is opaque to the caller and invalidated by server restart.
+  static Snapshot GetSnapshot();
+  static ConfigPatch::Status PatchConfig(const ConfigPatch& patch,
+                                         Snapshot& current);
 
   // Gets default config value.
   //

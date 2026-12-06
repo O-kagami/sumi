@@ -213,7 +213,10 @@ def mozc_win32_resource_from_template(
         rc_files = [":" + generated_rc_file],
         manifests = manifests,
         resources = resources,
-        defines = _rc_defines,
+        defines = _rc_defines + select({
+            "//:sumi_ime_preview": ["SUMI_IME_PREVIEW"],
+            "//conditions:default": [],
+        }),
         tags = tags,
         target_compatible_with = target_compatible_with,
         **kwargs
@@ -343,6 +346,7 @@ def mozc_win32_cc_prod_binary(
         tags = MOZC_TAGS.WIN_ONLY,
         win_def_file = None,
         target_compatible_with = ["@platforms//os:windows"],
+        config_compatible_with = [],
         visibility = None,
         **kwargs):
     """A rule to build production binaries for Windows.
@@ -368,6 +372,7 @@ def mozc_win32_cc_prod_binary(
       tags: optional. Tags for both the library and unit test targets.
       win_def_file: optional. win32 def file to define exported functions.
       target_compatible_with: optional. Defines target platforms.
+      config_compatible_with: optional. Adds configuration-specific constraints, such as a select().
       visibility: optional. The visibility of the target.
       **kwargs: other arguments passed to mozc_cc_binary.
     """
@@ -406,6 +411,10 @@ def mozc_win32_cc_prod_binary(
         load_flags += LOAD_LIBRARY_SEARCH_APPLICATION_DIR
     modified_linkopts.append("/DEPENDENTLOADFLAG:0x%X" % load_flags)
 
+    if "@platforms//os:windows" not in target_compatible_with:
+        target_compatible_with = target_compatible_with + ["@platforms//os:windows"]
+    target_compatible_with = target_compatible_with + config_compatible_with
+
     mozc_cc_binary(
         name = intermediate_name,
         srcs = srcs,
@@ -425,13 +434,6 @@ def mozc_win32_cc_prod_binary(
         win_def_file = win_def_file,
         **kwargs
     )
-
-    mandatory_target_compatible_with = [
-        "@platforms//os:windows",
-    ]
-    for item in mandatory_target_compatible_with:
-        if item not in target_compatible_with:
-            target_compatible_with.append(item)
 
     mandatory_tags = MOZC_TAGS.WIN_ONLY
     for item in mandatory_tags:

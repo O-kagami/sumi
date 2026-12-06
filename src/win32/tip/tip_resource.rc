@@ -28,23 +28,41 @@ LANGUAGE LANG_JAPANESE, SUBLANG_DEFAULT
 
 // Icon with lowest ID value placed first to ensure application icon
 // remains consistent on all systems.
+#if defined(SUMI_IME_PREVIEW)
+IDI_IMM32                   ICON "data/images/win/sumi/app.ico"
+IDI_PROPERTY                ICON "data/images/win/sumi/app.ico"
+IDI_DIRECT                  ICON "data/images/win/sumi/direct.ico"
+IDI_HIRAGANA                ICON "data/images/win/sumi/hiragana.ico"
+IDI_FULL_KATAKANA           ICON "data/images/win/sumi/katakana.ico"
+IDI_HALF_ALPHANUMERIC       ICON "data/images/win/sumi/direct.ico"
+IDI_FULL_ALPHANUMERIC       ICON "data/images/win/sumi/full_latin.ico"
+IDI_HALF_KATAKANA           ICON "data/images/win/sumi/half_katakana.ico"
+IDI_DISABLED                ICON "data/images/win/sumi/disabled.ico"
+IDI_DIRECT_PRIVATE          ICON "data/images/win/sumi/direct_private.ico"
+IDI_HIRAGANA_PRIVATE        ICON "data/images/win/sumi/hiragana_private.ico"
+IDI_FULL_KATAKANA_PRIVATE   ICON "data/images/win/sumi/katakana_private.ico"
+IDI_HALF_ALPHANUMERIC_PRIVATE ICON "data/images/win/sumi/direct_private.ico"
+IDI_FULL_ALPHANUMERIC_PRIVATE ICON "data/images/win/sumi/full_latin_private.ico"
+IDI_HALF_KATAKANA_PRIVATE   ICON "data/images/win/sumi/half_katakana_private.ico"
+#else
 IDI_IMM32                 ICON       "data/images/win/product_icon_langbar.ico"
 IDI_IMM32_SIMPLE_BLACK    ICON       "data/images/win/product_icon_langbar_simple_black.ico"
 IDI_IMM32_SIMPLE_WHITE    ICON       "data/images/win/product_icon_langbar_simple_white.ico"
 IDI_IMM32_SIMPLE_HIGH_CONTRAST ICON   "data/images/win/product_icon_langbar_simple_high_contrast.ico"
 IDI_DIRECT                ICON       "data/images/win/ms_direct_input_a.ico"
 IDI_HIRAGANA              ICON       "data/images/win/ms_hiragana_a.ico"
-IDI_TOOL                  ICON       "data/images/win/tools_icon_a.ico"
-IDI_TOOL_NT               ICON       "data/images/win/tools_icon.ico"
 IDI_PROPERTY              ICON       "data/images/win/tools_properties_a.ico"
-IDI_PROPERTY_NT           ICON       "data/images/win/tools_properties.ico"
-IDI_DICTIONARY            ICON       "data/images/win/tools_dictionary_a.ico"
-IDI_DICTIONARY_NT         ICON       "data/images/win/tools_dictionary.ico"
 IDI_FULL_KATAKANA         ICON       "data/images/win/ms_katakana_a.ico"
 IDI_HALF_ALPHANUMERIC     ICON       "data/images/win/ms_alpha_half_a.ico"
 IDI_FULL_ALPHANUMERIC     ICON       "data/images/win/ms_alpha_a.ico"
 IDI_HALF_KATAKANA         ICON       "data/images/win/ms_katakana_half_a.ico"
 IDI_DISABLED              ICON       "data/images/win/ms_disabled_a.ico"
+#endif
+IDI_TOOL                  ICON       "data/images/win/tools_icon_a.ico"
+IDI_TOOL_NT               ICON       "data/images/win/tools_icon.ico"
+IDI_PROPERTY_NT           ICON       "data/images/win/tools_properties.ico"
+IDI_DICTIONARY            ICON       "data/images/win/tools_dictionary_a.ico"
+IDI_DICTIONARY_NT         ICON       "data/images/win/tools_dictionary.ico"
 IDI_DISABLED_NT           ICON       "data/images/win/ms_disabled.ico"
 
 #ifdef APSTUDIO_INVOKED
@@ -125,6 +143,8 @@ END
 #ifndef MOZC_RES_FILE_DESCRIPTION
   #if defined(GOOGLE_JAPANESE_INPUT_BUILD)
     #define MOZC_RES_FILE_DESCRIPTION "Google 日本語入力 TIP モジュール"
+  #elif defined(SUMI_IME_PREVIEW)
+    #define MOZC_RES_FILE_DESCRIPTION "Sumi TIP Module"
   #elif defined(MOZC_BUILD)
     #define MOZC_RES_FILE_DESCRIPTION "Mozkey TIP Module"
   #endif
@@ -144,7 +164,10 @@ END
 
 STRINGTABLE LANGUAGE LANG_JAPANESE, SUBLANG_DEFAULT
 BEGIN
-#if defined(GOOGLE_JAPANESE_INPUT_BUILD)
+#if defined(SUMI_IME_PREVIEW)
+    IDS_IME_DISPLAYNAME     "Sumi"
+    IDS_TEXTSERVICE_DISPLAYNAME_SYNONYM  "Sumi"
+#elif defined(GOOGLE_JAPANESE_INPUT_BUILD)
     IDS_IME_DISPLAYNAME     "Google 日本語入力"
     IDS_TEXTSERVICE_DISPLAYNAME_SYNONYM  "Google 日本語入力"
 #else
@@ -156,7 +179,11 @@ BEGIN
     IDS_DIRECT              "直接入力"
     IDS_HIRAGANA            "ひらがな"
     IDS_TOOL                "ツール"
+#if defined(SUMI_IME_PREVIEW)
+    IDS_PROPERTY            "Sumi の設定"
+#else
     IDS_PROPERTY            "プロパティ"
+#endif
     IDS_DICTIONARY          "辞書ツール"
     IDS_WORD_REGISTER       "単語登録"
     IDS_HELP                "ヘルプ"
@@ -167,7 +194,13 @@ BEGIN
     IDS_ABOUT               "Mozkey について"
 #endif
     IDS_FULL_KATAKANA       "全角カタカナ"
+#if defined(SUMI_IME_PREVIEW)
+    IDS_HALF_ALPHANUMERIC   "半角英数字"
+    IDS_SUMI_ASCII_CONVERT  "変換あり"
+    IDS_SUMI_ASCII_PASSTHROUGH "変換なし"
+#else
     IDS_HALF_ALPHANUMERIC   "半角英数"
+#endif
     IDS_FULL_ALPHANUMERIC   "全角英数"
     IDS_HALF_KATAKANA       "半角カタカナ"
     IDS_RECONVERSION        "再変換"
@@ -187,7 +220,10 @@ END
 
 STRINGTABLE LANGUAGE LANG_ENGLISH, SUBLANG_NEUTRAL
 BEGIN
-#if defined(GOOGLE_JAPANESE_INPUT_BUILD)
+#if defined(SUMI_IME_PREVIEW)
+    IDS_IME_DISPLAYNAME     "Sumi"
+    IDS_TEXTSERVICE_DISPLAYNAME_SYNONYM  "Sumi"
+#elif defined(GOOGLE_JAPANESE_INPUT_BUILD)
     IDS_IME_DISPLAYNAME     "Google Japanese Input"
     IDS_TEXTSERVICE_DISPLAYNAME_SYNONYM  "Google Japanese Input"
 #else
@@ -199,7 +235,13 @@ BEGIN
     IDS_DIRECT              "Direct Input"
     IDS_HIRAGANA            "Hiragana"
     IDS_TOOL                "Tools"
+#if defined(SUMI_IME_PREVIEW)
+    IDS_PROPERTY            "Sumi Settings"
+    IDS_SUMI_ASCII_CONVERT  "With conversion"
+    IDS_SUMI_ASCII_PASSTHROUGH "Without conversion"
+#else
     IDS_PROPERTY            "Properties"
+#endif
     IDS_DICTIONARY          "Dictionary Tool"
     IDS_WORD_REGISTER       "Add Word"
     IDS_HELP                "Help"

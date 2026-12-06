@@ -35,6 +35,7 @@
 #include <iterator>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/container/flat_hash_set.h"
@@ -50,6 +51,7 @@
 #include "base/file_util.h"
 #include "base/system_util.h"
 #include "base/thread.h"
+#include "config/sumi_input_modes.h"
 #include "protocol/config.pb.h"
 #include "testing/gmock.h"
 #include "testing/gunit.h"
@@ -80,13 +82,28 @@ constexpr uint32_t kExpectedMozkeyDirectCommitKey =
     Config::DIRECT_COMMIT_OPEN_BRACKET |
     Config::DIRECT_COMMIT_CLOSE_BRACKET;
 
+#if defined(SUMI_IME_PREVIEW)
+constexpr bool kExpectedZenzLiveCorrection = false;
+constexpr uint32_t kExpectedDirectCommitKey =
+    kExpectedMozkeyDirectCommitKey &
+    ~(Config::DIRECT_COMMIT_KUTEN | Config::DIRECT_COMMIT_TOUTEN);
+#else
+constexpr bool kExpectedZenzLiveCorrection = true;
+constexpr uint32_t kExpectedDirectCommitKey = kExpectedMozkeyDirectCommitKey;
+#endif
+
 void SetMozkeyProductDefaultsForTesting(Config* config) {
+#if defined(SUMI_IME_PREVIEW)
+  if (!config->has_use_mode_indicator()) {
+    config->set_use_mode_indicator(false);
+  }
+#endif
   config->set_use_live_conversion(true);
   config->set_show_live_conversion_ruby_window(true);
   config->set_show_candidate_window_on_initial_conversion(true);
   config->set_use_direct_commit(true);
-  config->set_direct_commit_key(kExpectedMozkeyDirectCommitKey);
-  config->set_use_zenz_live_correction(true);
+  config->set_direct_commit_key(kExpectedDirectCommitKey);
+  config->set_use_zenz_live_correction(kExpectedZenzLiveCorrection);
   config->set_use_zenz_feedback_learning(true);
   config->set_use_zenz_feedback_recording(true);
   config->set_use_zenz_feedback_reuse(true);
@@ -101,10 +118,16 @@ void SetMozkeyProductDefaultsForTesting(Config* config) {
 #ifdef _WIN32
   config->set_dim_pending_roman_input(false);
   config->set_pending_roman_dimness_percent(85);
+#if defined(SUMI_IME_PREVIEW)
+  config->set_use_custom_preedit_underline_color(false);
+  config->set_use_custom_preedit_target_underline_color(false);
+  config->set_use_custom_zenz_live_correction_underline_color(false);
+#else
   config->set_use_custom_preedit_underline_color(true);
   config->set_preedit_underline_color(0x30dcc8);
   config->set_use_custom_preedit_target_underline_color(true);
   config->set_preedit_target_underline_color(0xc1a5ab);
+#endif
 #endif  // _WIN32
   // English preset values are product defaults resolved by normalization.
   // Use the same source of truth when checking SetConfig() round-tripping.
@@ -125,9 +148,9 @@ void ExpectMozkeyProductDefaults(const Config& config) {
   EXPECT_TRUE(config.show_candidate_window_on_initial_conversion());
 
   EXPECT_TRUE(config.use_direct_commit());
-  EXPECT_EQ(config.direct_commit_key(), kExpectedMozkeyDirectCommitKey);
+  EXPECT_EQ(config.direct_commit_key(), kExpectedDirectCommitKey);
 
-  EXPECT_TRUE(config.use_zenz_live_correction());
+  EXPECT_EQ(config.use_zenz_live_correction(), kExpectedZenzLiveCorrection);
   EXPECT_FALSE(config.use_zenz_strict_reading_preservation());
   EXPECT_FALSE(config.allow_zenz_emoji_changes());
   EXPECT_FALSE(config.defer_live_conversion_display_until_zenz_result());
@@ -157,12 +180,18 @@ void ExpectMozkeyProductDefaults(const Config& config) {
 #ifdef _WIN32
   EXPECT_FALSE(config.dim_pending_roman_input());
   EXPECT_EQ(config.pending_roman_dimness_percent(), 85);
+#if defined(SUMI_IME_PREVIEW)
+  EXPECT_FALSE(config.use_custom_preedit_underline_color());
+  EXPECT_FALSE(config.use_custom_preedit_target_underline_color());
+  EXPECT_FALSE(config.use_custom_zenz_live_correction_underline_color());
+#else
   EXPECT_TRUE(config.use_custom_preedit_underline_color());
   EXPECT_EQ(config.preedit_underline_color(), 0x30dcc8);
   EXPECT_TRUE(config.use_custom_preedit_target_underline_color());
   EXPECT_EQ(config.preedit_target_underline_color(), 0xc1a5ab);
   EXPECT_TRUE(config.use_custom_zenz_live_correction_underline_color());
   EXPECT_EQ(config.zenz_live_correction_underline_color(), 0xc4dc6c);
+#endif
 #endif  // _WIN32
   EXPECT_EQ(config.suggestions_size(), 3);
 }
@@ -185,6 +214,375 @@ TEST_F(ConfigHandlerTest, PreserveLearningOnCommitUndoRoundTrip) {
   ConfigHandler::SetConfig(config);
   EXPECT_FALSE(ConfigHandler::GetCopiedConfig()
                    .preserve_learning_on_commit_undo());
+}
+
+TEST_F(ConfigHandlerTest, FailedSaveKeepsActiveAndStoredConfigAndCanBeRetried) {
+  const TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
+  const std::string config_file = FileUtil::JoinPath(temp_dir.path(), "test.db");
+  ConfigHandler::SetConfigFileNameForTesting(config_file);
+  ASSERT_TRUE(ConfigHandler::SetConfig(ConfigHandler::GetCopiedConfig()));
+  const auto previous = ConfigHandler::GetSharedConfig();
+  const auto original_file = FileUtil::GetContents(config_file);
+  ASSERT_OK(original_file.status());
+
+  Config changed = *previous;
+  changed.set_use_live_conversion(!previous->use_live_conversion());
+  const std::string blocked_write = config_file + ".tmp";
+  ASSERT_OK(FileUtil::CreateDirectory(blocked_write));
+
+  EXPECT_FALSE(ConfigHandler::SetConfig(changed));
+  EXPECT_FALSE(ConfigHandler::SetConfig(changed));
+  EXPECT_EQ(ConfigHandler::GetSharedConfig(), previous);
+  const auto after_failed_save = FileUtil::GetContents(config_file);
+  ASSERT_OK(after_failed_save.status());
+  EXPECT_EQ(*after_failed_save, *original_file);
+
+  ASSERT_OK(FileUtil::RemoveDirectory(blocked_write));
+  ASSERT_TRUE(ConfigHandler::SetConfig(changed));
+  EXPECT_EQ(ConfigHandler::GetCopiedConfig().use_live_conversion(),
+            changed.use_live_conversion());
+  ConfigHandler::Reload();
+  EXPECT_EQ(ConfigHandler::GetCopiedConfig().use_live_conversion(),
+            changed.use_live_conversion());
+}
+
+TEST_F(ConfigHandlerTest, PatchConfigPreservesOtherSettingsAndRejectsStaleEdit) {
+  Config initial = ConfigHandler::GetCopiedConfig();
+  initial.set_incognito_mode(true);
+  ASSERT_TRUE(ConfigHandler::SetConfig(initial));
+  const auto first = ConfigHandler::GetSnapshot();
+  ASSERT_NE(first.revision, 0);
+
+  ConfigPatch patch;
+  patch.set_expected_revision(first.revision);
+  patch.set_use_live_conversion(!first.config->use_live_conversion());
+  ConfigHandler::Snapshot current;
+  ASSERT_EQ(ConfigHandler::PatchConfig(patch, current), ConfigPatch::SAVED);
+  EXPECT_NE(current.revision, first.revision);
+  EXPECT_EQ(current.config->use_live_conversion(), patch.use_live_conversion());
+  EXPECT_TRUE(current.config->incognito_mode());
+
+  const auto saved = current;
+  patch.set_use_live_conversion(first.config->use_live_conversion());
+  EXPECT_EQ(ConfigHandler::PatchConfig(patch, current), ConfigPatch::CONFLICT);
+  EXPECT_EQ(current.revision, saved.revision);
+  EXPECT_EQ(current.config, saved.config);
+
+  ConfigHandler::Reload();
+  EXPECT_NE(ConfigHandler::GetSnapshot().revision, saved.revision);
+  EXPECT_EQ(ConfigHandler::GetCopiedConfig().use_live_conversion(),
+            saved.config->use_live_conversion());
+  EXPECT_TRUE(ConfigHandler::GetCopiedConfig().incognito_mode());
+}
+
+TEST_F(ConfigHandlerTest, ModeFontAndLiveConversionCanBePatchedTogether) {
+  const auto first = ConfigHandler::GetSnapshot();
+  EXPECT_EQ(first.config->windows_ime_mode_font(),
+            Config::WINDOWS_IME_MODE_FONT_YU_GOTHIC);
+  ConfigPatch patch;
+  patch.set_expected_revision(first.revision);
+  auto& fields = *patch.mutable_sumi_settings();
+  fields.set_use_live_conversion(false);
+  fields.set_windows_ime_mode_font(Config::WINDOWS_IME_MODE_FONT_MEIRYO);
+  ConfigHandler::Snapshot current;
+  ASSERT_EQ(ConfigHandler::PatchConfig(patch, current), ConfigPatch::SAVED);
+  EXPECT_EQ(current.config->windows_ime_mode_font(),
+            Config::WINDOWS_IME_MODE_FONT_MEIRYO);
+  EXPECT_FALSE(current.config->use_live_conversion());
+
+  patch.set_expected_revision(current.revision);
+  fields.clear_use_live_conversion();
+  fields.set_windows_ime_mode_font(Config::WINDOWS_IME_MODE_FONT_YU_GOTHIC_UI);
+  ASSERT_EQ(ConfigHandler::PatchConfig(patch, current), ConfigPatch::SAVED);
+  EXPECT_FALSE(current.config->use_live_conversion());
+  ConfigHandler::Reload();
+  EXPECT_TRUE(ConfigHandler::GetCopiedConfig().has_windows_ime_mode_font());
+  EXPECT_EQ(ConfigHandler::GetCopiedConfig().windows_ime_mode_font(),
+            Config::WINDOWS_IME_MODE_FONT_YU_GOTHIC_UI);
+}
+
+TEST_F(ConfigHandlerTest, ModeSizeEditIsValidatedAndKeepsOtherValues) {
+  const auto before = ConfigHandler::GetSnapshot();
+  EXPECT_EQ(before.config->windows_ime_mode_size_percent(), 100);
+  ConfigPatch patch;
+  patch.set_expected_revision(before.revision);
+  auto& fields = *patch.mutable_sumi_settings_with_mode_size();
+  fields.set_windows_ime_mode_size_percent(126);
+  ConfigHandler::Snapshot current;
+  ASSERT_EQ(ConfigHandler::PatchConfig(patch, current), ConfigPatch::INVALID_PATCH);
+  EXPECT_EQ(current.revision, before.revision);
+  EXPECT_EQ(current.config->windows_ime_mode_size_percent(), 100);
+
+  fields.set_windows_ime_mode_size_percent(115);
+  ASSERT_EQ(ConfigHandler::PatchConfig(patch, current), ConfigPatch::SAVED);
+  EXPECT_EQ(current.config->windows_ime_mode_size_percent(), 115);
+  EXPECT_EQ(current.config->use_live_conversion(),
+            before.config->use_live_conversion());
+  EXPECT_EQ(current.config->windows_ime_mode_font(),
+            before.config->windows_ime_mode_font());
+  ConfigHandler::Reload();
+  EXPECT_EQ(ConfigHandler::GetCopiedConfig().windows_ime_mode_size_percent(), 115);
+}
+
+TEST_F(ConfigHandlerTest, SumiWindowsEditsKeepAtLeastOneActiveInputMode) {
+  const auto first = ConfigHandler::GetSnapshot();
+  EXPECT_EQ(first.config->sumi_enabled_input_modes(), kSumiAllInputModes);
+  ConfigPatch patch;
+  patch.set_expected_revision(first.revision);
+  ConfigHandler::Snapshot current;
+  patch.mutable_sumi_settings_with_mode_size()->set_use_mode_indicator(true);
+  EXPECT_EQ(ConfigHandler::PatchConfig(patch, current),
+            ConfigPatch::INVALID_PATCH);
+
+  auto* settings = patch.mutable_sumi_windows_settings();
+  settings->set_use_mode_indicator(true);
+  for (const uint32_t invalid : {0u, kSumiDirectMode, kSumiAllInputModes + 1}) {
+    settings->set_sumi_enabled_input_modes(invalid);
+    EXPECT_EQ(ConfigHandler::PatchConfig(patch, current),
+              ConfigPatch::INVALID_PATCH);
+    EXPECT_EQ(current.revision, first.revision);
+  }
+  constexpr uint32_t only_hiragana = SumiInputModeBit(1);
+  settings->set_sumi_enabled_input_modes(only_hiragana);
+  ASSERT_EQ(ConfigHandler::PatchConfig(patch, current), ConfigPatch::SAVED);
+  EXPECT_TRUE(current.config->use_mode_indicator());
+  EXPECT_EQ(current.config->sumi_enabled_input_modes(), only_hiragana);
+  EXPECT_EQ(current.config->use_live_conversion(),
+            first.config->use_live_conversion());
+  ConfigHandler::Reload();
+  EXPECT_TRUE(ConfigHandler::GetCopiedConfig().use_mode_indicator());
+  EXPECT_EQ(ConfigHandler::GetCopiedConfig().sumi_enabled_input_modes(),
+            only_hiragana);
+}
+
+TEST_F(ConfigHandlerTest, DefaultModeIndicatorDoesNotOverwriteAnExplicitChoice) {
+  ASSERT_TRUE(ConfigHandler::SetConfig(Config()));
+#if defined(SUMI_IME_PREVIEW)
+  EXPECT_FALSE(ConfigHandler::GetCopiedConfig().use_mode_indicator());
+#else
+  EXPECT_TRUE(ConfigHandler::GetCopiedConfig().use_mode_indicator());
+#endif
+  for (const bool enabled : {true, false}) {
+    Config config;
+    config.set_use_mode_indicator(enabled);
+    ASSERT_TRUE(ConfigHandler::SetConfig(config));
+    ConfigHandler::Reload();
+    EXPECT_EQ(ConfigHandler::GetCopiedConfig().use_mode_indicator(), enabled);
+  }
+}
+
+TEST_F(ConfigHandlerTest, UnderlineEditAndFullRestoreAreRevisionChecked) {
+  Config original = ConfigHandler::GetCopiedConfig();
+  original.set_preedit_method(Config::KANA);  // Not exposed in the WinUI settings.
+  ASSERT_TRUE(ConfigHandler::SetConfig(original));
+  const auto backup = ConfigHandler::GetSnapshot();
+
+  ConfigPatch patch;
+  patch.set_expected_revision(backup.revision);
+  patch.mutable_sumi_settings_with_fonts()
+      ->set_sumi_show_unconverted_underline(false);
+  ConfigHandler::Snapshot current;
+  EXPECT_EQ(ConfigHandler::PatchConfig(patch, current),
+            ConfigPatch::INVALID_PATCH);
+  auto* fields = patch.mutable_sumi_settings_with_underlines();
+  fields->set_sumi_show_unconverted_underline(false);
+  fields->set_sumi_bold_converted_underline(false);
+  fields->set_sumi_enabled_input_modes(kSumiAllInputModes & ~kSumiHalfAsciiModes);
+  ASSERT_EQ(ConfigHandler::PatchConfig(patch, current), ConfigPatch::SAVED);
+  EXPECT_FALSE(current.config->sumi_show_unconverted_underline());
+  EXPECT_FALSE(current.config->sumi_bold_converted_underline());
+  EXPECT_EQ(current.config->sumi_enabled_input_modes() & kSumiHalfAsciiModes, 0);
+  EXPECT_EQ(current.config->preedit_method(), Config::KANA);
+
+  Config edited = *current.config;
+  edited.set_preedit_method(Config::ROMAN);
+  ASSERT_TRUE(ConfigHandler::SetConfig(std::move(edited)));
+  const auto changed = ConfigHandler::GetSnapshot();
+  *patch.mutable_sumi_restore_config() = *backup.config;
+  EXPECT_EQ(ConfigHandler::PatchConfig(patch, current), ConfigPatch::CONFLICT);
+  EXPECT_EQ(current.revision, changed.revision);
+  EXPECT_EQ(current.config->preedit_method(), Config::ROMAN);
+  patch.set_expected_revision(changed.revision);
+  EXPECT_EQ(ConfigHandler::PatchConfig(patch, current), ConfigPatch::SAVED);
+  EXPECT_TRUE(current.config->sumi_show_unconverted_underline());
+  EXPECT_TRUE(current.config->sumi_bold_converted_underline());
+  EXPECT_EQ(current.config->sumi_enabled_input_modes(), kSumiAllInputModes);
+  EXPECT_EQ(current.config->preedit_method(), Config::KANA);
+}
+
+TEST_F(ConfigHandlerTest, MasterUnderlineEditRetainsTheSeparatePreferences) {
+  Config original = ConfigHandler::GetCopiedConfig();
+  original.set_sumi_show_unconverted_underline(false);
+  original.set_sumi_bold_converted_underline(false);
+  ASSERT_TRUE(ConfigHandler::SetConfig(original));
+  const auto before = ConfigHandler::GetSnapshot();
+  EXPECT_TRUE(before.config->sumi_show_preedit_underlines());
+
+  ConfigPatch patch;
+  patch.set_expected_revision(before.revision);
+  auto* old = patch.mutable_sumi_settings_with_underlines();
+  old->set_sumi_show_preedit_underlines(false);
+  old->set_sumi_bold_converted_underline(true);
+  ConfigHandler::Snapshot current;
+  EXPECT_EQ(ConfigHandler::PatchConfig(patch, current),
+            ConfigPatch::INVALID_PATCH);
+  EXPECT_EQ(current.revision, before.revision);
+
+  patch.mutable_sumi_settings_with_underline_visibility()
+      ->set_sumi_show_preedit_underlines(false);
+  ASSERT_EQ(ConfigHandler::PatchConfig(patch, current), ConfigPatch::SAVED);
+  ConfigHandler::Reload();
+  const auto config = ConfigHandler::GetSharedConfig();
+  EXPECT_FALSE(config->sumi_show_preedit_underlines());
+  EXPECT_FALSE(config->sumi_show_unconverted_underline());
+  EXPECT_FALSE(config->sumi_bold_converted_underline());
+}
+
+TEST_F(ConfigHandlerTest, HiraganaWeightIsAnIndependentVersionedEdit) {
+  ConfigHandler::Reload();  // Use this test's profile, not a prior snapshot.
+  const auto before = ConfigHandler::GetSnapshot();
+  EXPECT_FALSE(before.config->sumi_bold_hiragana_underline());
+  EXPECT_TRUE(before.config->sumi_bold_converted_underline());
+
+  ConfigPatch patch;
+  patch.set_expected_revision(before.revision);
+  auto* older = patch.mutable_sumi_settings_with_underline_visibility();
+  older->set_sumi_show_preedit_underlines(false);
+  older->set_sumi_bold_hiragana_underline(true);
+  ConfigHandler::Snapshot current;
+  EXPECT_EQ(ConfigHandler::PatchConfig(patch, current),
+            ConfigPatch::INVALID_PATCH);
+  EXPECT_EQ(current.revision, before.revision);
+
+  auto* script = patch.mutable_sumi_settings_with_script_underlines();
+  script->set_sumi_bold_hiragana_underline(true);
+  script->set_sumi_bold_converted_underline(false);
+  ASSERT_EQ(ConfigHandler::PatchConfig(patch, current), ConfigPatch::SAVED);
+  ConfigHandler::Reload();
+  const auto config = ConfigHandler::GetSharedConfig();
+  EXPECT_TRUE(config->sumi_bold_hiragana_underline());
+  EXPECT_FALSE(config->sumi_bold_converted_underline());
+  EXPECT_TRUE(config->sumi_show_preedit_underlines());
+}
+
+TEST_F(ConfigHandlerTest, UnderlineStylesRequireAnAtomicVersionedEdit) {
+  ConfigHandler::Reload();
+  const auto before = ConfigHandler::GetSnapshot();
+  EXPECT_FALSE(before.config->sumi_dashed_hiragana_underline());
+  EXPECT_TRUE(before.config->sumi_emphasize_conversion_target());
+
+  ConfigPatch patch;
+  patch.set_expected_revision(before.revision);
+  auto* v8 = patch.mutable_sumi_settings_with_script_underlines();
+  v8->set_sumi_bold_hiragana_underline(true);
+  v8->set_sumi_dashed_hiragana_underline(true);
+  v8->set_sumi_emphasize_conversion_target(false);
+  ConfigHandler::Snapshot current;
+  EXPECT_EQ(ConfigHandler::PatchConfig(patch, current),
+            ConfigPatch::INVALID_PATCH);
+  EXPECT_EQ(current.revision, before.revision);
+  EXPECT_FALSE(current.config->sumi_bold_hiragana_underline());
+
+  auto* styles = patch.mutable_sumi_settings_with_underline_styles();
+  styles->set_sumi_bold_hiragana_underline(true);
+  styles->set_sumi_dashed_hiragana_underline(true);
+  styles->set_sumi_emphasize_conversion_target(false);
+  ASSERT_EQ(ConfigHandler::PatchConfig(patch, current), ConfigPatch::SAVED);
+  ConfigHandler::Reload();
+  const auto config = ConfigHandler::GetSharedConfig();
+  EXPECT_TRUE(config->sumi_dashed_hiragana_underline());
+  EXPECT_FALSE(config->sumi_emphasize_conversion_target());
+  EXPECT_TRUE(config->sumi_bold_hiragana_underline());
+  EXPECT_TRUE(config->sumi_bold_converted_underline());
+}
+
+TEST_F(ConfigHandlerTest, HalfWidthOverridesPreserveExistingRules) {
+  ConfigHandler::Reload();
+  Config original;
+  auto* rule = original.add_character_form_rules();
+  rule->set_group("0");
+  rule->set_preedit_character_form(Config::FULL_WIDTH);
+  rule->set_conversion_character_form(Config::LAST_FORM);
+  ASSERT_TRUE(ConfigHandler::SetConfig(original));
+  const auto before = ConfigHandler::GetSnapshot();
+  EXPECT_FALSE(before.config->sumi_half_width_digits());
+  EXPECT_FALSE(before.config->sumi_half_width_symbols());
+
+  ConfigPatch patch;
+  patch.set_expected_revision(before.revision);
+  auto* old = patch.mutable_sumi_settings_with_underline_styles();
+  old->set_sumi_bold_hiragana_underline(true);
+  old->set_sumi_half_width_digits(true);
+  ConfigHandler::Snapshot after;
+  EXPECT_EQ(ConfigHandler::PatchConfig(patch, after), ConfigPatch::INVALID_PATCH);
+  EXPECT_EQ(after.revision, before.revision);
+  EXPECT_FALSE(after.config->sumi_bold_hiragana_underline());
+
+  auto* width = patch.mutable_sumi_settings_with_input_width();
+  width->set_sumi_half_width_digits(true);
+  ASSERT_EQ(ConfigHandler::PatchConfig(patch, after), ConfigPatch::SAVED);
+  EXPECT_TRUE(after.config->sumi_half_width_digits());
+  EXPECT_FALSE(after.config->sumi_half_width_symbols());
+
+  patch.set_expected_revision(after.revision);
+  width->clear_sumi_half_width_digits();
+  width->set_sumi_half_width_symbols(true);
+  ASSERT_EQ(ConfigHandler::PatchConfig(patch, after), ConfigPatch::SAVED);
+  ConfigHandler::Reload();
+  const auto restored = ConfigHandler::GetSharedConfig();
+  ASSERT_EQ(restored->character_form_rules_size(), 1);
+  EXPECT_EQ(restored->character_form_rules(0).SerializeAsString(),
+            rule->SerializeAsString());
+  EXPECT_TRUE(restored->sumi_half_width_digits());
+  EXPECT_TRUE(restored->sumi_half_width_symbols());
+}
+
+TEST_F(ConfigHandlerTest, UnderlineLevelsAreValidatedAndKeepLegacyControls) {
+  ConfigHandler::Reload();
+  Config previous;
+  previous.set_sumi_bold_hiragana_underline(false);
+  previous.set_sumi_bold_converted_underline(true);
+  previous.set_sumi_show_unconverted_underline(false);
+  previous.set_sumi_dashed_hiragana_underline(true);
+  ASSERT_TRUE(ConfigHandler::SetConfig(previous));
+  const auto before = ConfigHandler::GetSnapshot();
+
+  ConfigPatch patch;
+  patch.set_expected_revision(before.revision);
+  ConfigHandler::Snapshot after;
+  patch.mutable_sumi_settings_with_input_width()
+      ->set_sumi_hiragana_underline_level(7);
+  EXPECT_EQ(ConfigHandler::PatchConfig(patch, after), ConfigPatch::INVALID_PATCH);
+
+  auto* settings = patch.mutable_sumi_settings_with_underline_levels();
+  for (const uint32_t invalid : {0u, 11u}) {
+    settings->set_sumi_hiragana_underline_level(invalid);
+    settings->set_sumi_other_underline_level(3);
+    EXPECT_EQ(ConfigHandler::PatchConfig(patch, after),
+              ConfigPatch::INVALID_PATCH);
+    EXPECT_EQ(after.revision, before.revision);
+    EXPECT_FALSE(after.config->has_sumi_other_underline_level());
+  }
+  settings->set_sumi_hiragana_underline_level(7);
+  settings->set_sumi_show_unconverted_underline(true);
+  settings->set_sumi_dashed_hiragana_underline(true);
+  ASSERT_EQ(ConfigHandler::PatchConfig(patch, after), ConfigPatch::SAVED);
+  EXPECT_EQ(after.config->sumi_hiragana_underline_level(), 7);
+  EXPECT_EQ(after.config->sumi_other_underline_level(), 3);
+  EXPECT_TRUE(after.config->sumi_show_unconverted_underline());
+  EXPECT_TRUE(after.config->sumi_bold_hiragana_underline());
+  EXPECT_FALSE(after.config->sumi_bold_converted_underline());
+
+  patch.set_expected_revision(after.revision);
+  patch.mutable_sumi_settings_with_underlines()
+      ->set_sumi_bold_converted_underline(true);
+  ASSERT_EQ(ConfigHandler::PatchConfig(patch, after), ConfigPatch::SAVED);
+  ConfigHandler::Reload();
+  const auto reloaded = ConfigHandler::GetSharedConfig();
+  EXPECT_FALSE(reloaded->has_sumi_other_underline_level());
+  EXPECT_TRUE(reloaded->sumi_bold_converted_underline());
+  EXPECT_EQ(reloaded->sumi_hiragana_underline_level(), 7);
+  EXPECT_TRUE(reloaded->sumi_dashed_hiragana_underline());
 }
 
 TEST_F(ConfigHandlerTest, SetConfig) {
@@ -813,6 +1211,45 @@ TEST_F(ConfigHandlerTest, MissingConfigUsesMozkeyProductDefaults) {
 
   ExpectMozkeyProductDefaults(ConfigHandler::GetCopiedConfig());
 }
+
+#if defined(SUMI_IME_PREVIEW)
+TEST_F(ConfigHandlerTest, SumiDoesNotActivateLegacyPunctuationOrUnderlineOptions) {
+  TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
+  const std::string config_file =
+      FileUtil::JoinPath(temp_dir.path(), "legacy_sumi_config.db");
+  Config legacy;
+  legacy.set_use_direct_commit(true);
+  legacy.set_direct_commit_key(kExpectedMozkeyDirectCommitKey);
+  legacy.set_use_custom_preedit_underline_color(true);
+  legacy.set_preedit_underline_color(0xffffff);
+  legacy.set_use_custom_preedit_target_underline_color(true);
+  legacy.set_preedit_target_underline_color(0xffffff);
+  legacy.set_use_custom_zenz_live_correction_underline_color(true);
+  legacy.set_zenz_live_correction_underline_color(0xffffff);
+  {
+    std::ofstream file(config_file, std::ios::binary);
+    ASSERT_TRUE(legacy.SerializeToOstream(&file));
+  }
+  ConfigHandler::SetConfigFileNameForTesting(config_file);
+  ConfigHandler::Reload();
+
+  const Config active = ConfigHandler::GetCopiedConfig();
+  EXPECT_TRUE(active.use_direct_commit());
+  EXPECT_EQ(active.direct_commit_key(), kExpectedDirectCommitKey);
+  EXPECT_FALSE(active.use_custom_preedit_underline_color());
+  EXPECT_FALSE(active.use_custom_preedit_target_underline_color());
+  EXPECT_FALSE(active.use_custom_zenz_live_correction_underline_color());
+  EXPECT_EQ(active.preedit_underline_color(), 0xffffff);
+  EXPECT_EQ(active.preedit_target_underline_color(), 0xffffff);
+  EXPECT_EQ(active.zenz_live_correction_underline_color(), 0xffffff);
+
+  // Reading legacy settings must not rewrite the profile on disk.
+  std::ifstream file(config_file, std::ios::binary);
+  Config persisted;
+  ASSERT_TRUE(persisted.ParseFromIstream(&file));
+  EXPECT_EQ(persisted.SerializeAsString(), legacy.SerializeAsString());
+}
+#endif
 
 TEST_F(ConfigHandlerTest, MozkeyProductDefaultsPreserveExplicitSettings) {
   TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();

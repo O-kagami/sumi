@@ -35,6 +35,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <string_view>
 #include <utility>
 
 #include "absl/log/check.h"
@@ -47,7 +49,13 @@
 #include "config/config_handler.h"
 #include "renderer/win32/win32_renderer_client.h"
 #include "win32/base/input_state.h"
+#if defined(SUMI_IME_PREVIEW)
+#include "win32/tip/sumi_preedit_underlines.h"
+#endif
 #include "win32/tip/tip_composition_util.h"
+#if defined(SUMI_IME_PREVIEW)
+#include "win32/tip/tip_display_attributes.h"
+#endif
 #include "win32/tip/tip_dll_module.h"
 #include "win32/tip/tip_input_mode_manager.h"
 #include "win32/tip/tip_inprocess_renderer.h"
@@ -252,18 +260,17 @@ bool FillVisibility(ITfUIElementMgr* ui_element_manager,
 
   bool suggest_window_visible = false;
   bool candidate_window_visible = false;
-  bool ruby_window_visible = false;
-  const bool conversion_indicator_visible =
-      config::ConfigHandler::GetSharedConfig()->show_conversion_status_indicator() &&
-      output.has_preedit() && output.preedit().segment_size() > 0;
-
-  // The live-conversion reading overlay can be visible before actual live
-  // conversion starts, and pending live conversion may have no candidate
-  // window.  Renderer visibility therefore cannot depend on candidate_window.
-  if ((output.live_conversion() || output.pre_live_conversion_reading()) &&
-      output.has_preedit()) {
-    ruby_window_visible = true;
-  }
+  bool composition_overlay_visible = false;
+#if !defined(SUMI_IME_PREVIEW)
+  // Mozkey has composition overlays that do not need candidates to be
+  // visible. Sumi displays conversion in the editing surface instead.
+  composition_overlay_visible =
+      output.has_preedit() &&
+      (output.live_conversion() || output.pre_live_conversion_reading() ||
+       (output.preedit().segment_size() > 0 &&
+        config::ConfigHandler::GetSharedConfig()
+            ->show_conversion_status_indicator()));
+#endif
 
   // Check if suggest window and candidate window are actually visible.
   if (output.has_candidate_window() && output.candidate_window().has_category()) {
@@ -281,10 +288,8 @@ bool FillVisibility(ITfUIElementMgr* ui_element_manager,
     }
   }
 
-  if (candidate_window_visible || suggest_window_visible ||
-      ruby_window_visible || conversion_indicator_visible) {
-    command->set_visible(true);
-  }
+  command->set_visible(candidate_window_visible || suggest_window_visible ||
+                       composition_overlay_visible);
 
   ApplicationInfo* app_info = command->mutable_application_info();
 
@@ -407,12 +412,14 @@ WritingDirection InferCompositionWritingDirectionFromGeometry(
       /*forward=*/false);
 }
 
-// This function updates RendererCommand::CharacterPosition to emulate
+// This function updates RendererCommand::CharacterPosition to emulate the
 // IMM32-based client. Ideally we'd better to define new field for TSF Mozc
 // into which the result of ITfContextView::GetTextExt is stored.
 // TODO(yukawa): Replace FillCharPosition with new one designed for TSF.
 bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
                       TfEditCookie read_cookie, bool has_composition,
+                      [[maybe_unused]] uint32_t underline_fallback_styles,
+                      [[maybe_unused]] const config::Config* underline_config,
                       RendererCommand* command, bool* no_layout) {
   if (private_context == nullptr || command == nullptr) {
     return false;
@@ -485,6 +492,7 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
     return false;
   }
 
+#if !defined(SUMI_IME_PREVIEW)
   // The target range is just the character anchoring candidates.  In contrast,
   // GetTextExt of the original composition range describes its full rendered
   // bounding box, including wrapped lines. Keep it separate so existing
@@ -507,6 +515,7 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
       box->set_bottom(bounds.bottom);
     }
   }
+#endif
 
   RendererCommand::CharacterPosition* composition_target =
       app_info->mutable_composition_target();
@@ -590,6 +599,22 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
   area->set_right(document_rect.right);
   area->set_bottom(document_rect.bottom);
 
+#if defined(SUMI_IME_PREVIEW)
+  if (has_composition && underline_config != nullptr) {
+    AddSumiPreeditUnderlines(
+        output, underline_fallback_styles, *underline_config, document_rect,
+        vertical_writing, composition_target->line_height(),
+        [&](LONG start, LONG end) {
+          return GetPreeditRangeBounds(context_view.get(), read_cookie,
+                                       range.get(), start, end);
+        },
+        *command, private_context->sumi_overlay_underline_ranges());
+    if (!command->preedit_underlines().empty()) {
+      command->set_visible(true);
+    }
+  }
+#endif
+
   if ((output.live_conversion() || output.pre_live_conversion_reading()) &&
       output.has_preedit()) {
     FillRubyPreeditRectangleFromGuiCaret(target_window, text_rect,
@@ -622,14 +647,39 @@ void UpdateCommand(TipTextService* text_service, ITfContext* context,
       ComQuery<ITfUIElementMgr>(text_service->GetThreadManager());
   DCHECK(ui_element_manager);
   FillVisibility(ui_element_manager.get(), private_context, command);
+  const bool candidate_visible = command->visible();
   FillWindowHandle(context, app_info);
+  uint32_t underline_fallback_styles = 0;
+  std::shared_ptr<const config::Config> underline_config;
+#if defined(SUMI_IME_PREVIEW)
+  const uint32_t missing = text_service->SumiUnderlineFallbackStyles();
+  const bool custom = private_context != nullptr &&
+                      !private_context->sumi_overlay_underline_ranges().empty();
+  if (command->output().has_preedit() && (missing != 0 || custom)) {
+    underline_config = config::ConfigHandler::GetSharedConfig();
+    if (custom || HasSumiUnderlineFallback(command->output(), missing,
+                                            *underline_config)) {
+      underline_fallback_styles = missing;
+    } else {
+      underline_config.reset();
+    }
+  }
+#endif
   FillCharPosition(private_context, context, read_cookie,
-                   command->output().has_preedit(), command, no_layout);
+                   command->output().has_preedit(), underline_fallback_styles,
+                   underline_config.get(), command, no_layout);
+  if (underline_config != nullptr && *no_layout) {
+    command->set_visible(false);  // Do not retain old screen-space strokes.
+  }
+  if (!candidate_visible && !command->preedit_underlines().empty()) {
+    // An underline-only update needs geometry, not the composition text.
+    command->mutable_output()->Clear();
+  }
 
   if (private_context != nullptr) {
     const TipInputModeManager* input_mode_manager =
         text_service->GetThreadContext()->GetInputModeManager();
-    if (private_context->input_behavior().use_mode_indicator &&
+    if (private_context->IsModeIndicatorEnabled() &&
         input_mode_manager->IsIndicatorVisible()) {
       command->set_visible(true);
       IndicatorInfo* info = app_info->mutable_indicator_info();

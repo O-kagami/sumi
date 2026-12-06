@@ -33,6 +33,9 @@
 #include <stddef.h>
 #include <windows.h>
 
+#include <cstdint>
+#include <string_view>
+
 #include "absl/strings/string_view.h"
 
 namespace mozc {
@@ -75,6 +78,16 @@ class TextIcon {
   static HICON CreateAdaptiveIconWithPrivacyShield(
       size_t width, size_t height, absl::string_view text,
       absl::string_view fontname, COLORREF text_color);
+
+  // Draws at the requested physical size with grayscale alpha edges.
+  // |size_percent| scales the visible glyph, up to the space available within
+  // the icon bounds. It does not change the bounds or the privacy badge.
+  // Returns nullptr if the selected font cannot draw the mode text.
+  static HICON CreateAntialiasedIcon(int size, absl::string_view text,
+                                    std::wstring_view fontname,
+                                    COLORREF text_color, bool privacy_shield,
+                                    uint32_t size_percent = 100,
+                                    int font_weight = FW_MEDIUM);
 };
 
 }  // namespace win32

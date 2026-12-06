@@ -33,13 +33,20 @@
 #include <msctf.h>
 #include <windows.h>
 
+#include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 
 #include "absl/base/nullability.h"
+#include "absl/functional/function_ref.h"
+#include "protocol/commands.pb.h"
 #include "win32/tip/tip_dll_module.h"
 
 namespace mozc {
+namespace config {
+class Config;
+}
 namespace win32 {
 namespace tsf {
 
@@ -66,6 +73,7 @@ class TipDisplayAttribute : public TipComImplements<ITfDisplayAttributeInfo> {
   TF_DISPLAYATTRIBUTE original_attribute_;
 };
 
+#if !defined(SUMI_IME_PREVIEW)
 // Represents the display attributes for input characters.
 class TipDisplayAttributeInput : public TipDisplayAttribute {
  public:
@@ -109,6 +117,86 @@ class TipDisplayAttributePendingRoman : public TipDisplayAttribute {
 
   static const GUID& guid();
 };
+#else
+
+// Manual conversion uses separate TSF atoms so hosts don't apply the ordinary
+// per-script weights to text outside the selected clause.
+enum class SumiPreeditState {
+  kInput,
+  kFocused,
+  kLiveCorrection,
+  kPendingRoman,
+  kUnfocused,
+  kManualTarget,
+  kManualUnfocused,
+  kManualInput,
+  kManualPendingRoman,
+  kNone,
+};
+
+constexpr SumiPreeditState GetSumiBasePreeditState(SumiPreeditState state) {
+  switch (state) {
+    case SumiPreeditState::kManualTarget:
+      return SumiPreeditState::kFocused;
+    case SumiPreeditState::kManualUnfocused:
+      return SumiPreeditState::kUnfocused;
+    case SumiPreeditState::kManualInput:
+      return SumiPreeditState::kInput;
+    case SumiPreeditState::kManualPendingRoman:
+      return SumiPreeditState::kPendingRoman;
+    default:
+      return state;
+  }
+}
+
+struct SumiPreeditStyle {
+  SumiPreeditState state;
+  bool hiragana;
+
+  constexpr size_t index() const {
+    return 2 * static_cast<size_t>(state) + hiragana;
+  }
+  constexpr uint32_t bit() const { return uint32_t{1} << index(); }
+  bool operator==(const SumiPreeditStyle&) const = default;
+};
+inline constexpr size_t kSumiNativeAttributeCount =
+    2 * static_cast<size_t>(SumiPreeditState::kNone);
+inline constexpr size_t kSumiDisplayAttributeCount =
+    kSumiNativeAttributeCount +
+    static_cast<size_t>(SumiPreeditState::kUnfocused) + 1;
+static_assert(kSumiDisplayAttributeCount <= 32);
+
+constexpr size_t SumiOverlayAttributeIndex(SumiPreeditState state) {
+  return kSumiNativeAttributeCount +
+         static_cast<size_t>(GetSumiBasePreeditState(state));
+}
+
+struct SumiUnderline {
+  TF_DA_LINESTYLE line;
+  uint32_t level;
+};
+
+SumiPreeditState GetSumiPreeditState(const commands::Output& output,
+                                    const commands::Preedit::Segment& segment);
+
+// Offsets are relative to the clause and measured in UTF-16 code units.
+// Return false from the visitor to stop visiting runs.
+void VisitSumiPreeditRuns(
+    SumiPreeditState state, std::wstring_view text,
+    absl::FunctionRef<bool(size_t, size_t, SumiPreeditStyle)> visit);
+SumiUnderline GetSumiUnderline(SumiPreeditStyle style,
+                               const config::Config& config);
+bool WantsSumiUnderlineOverlay(SumiPreeditStyle style,
+                               const config::Config& config);
+
+bool HasSumiUnderlineFallback(const commands::Output& output, uint32_t styles,
+                              const config::Config& config);
+
+const GUID& GetSumiDisplayAttributeGuid(size_t index);
+wil::com_ptr_nothrow<ITfDisplayAttributeInfo> MakeSumiDisplayAttribute(
+    size_t index);
+
+#endif  // !defined(SUMI_IME_PREVIEW)
 
 // Selects the visual presentation used for unresolved trailing romaji.
 // These setters are process-local and affect only the pending-romaji display

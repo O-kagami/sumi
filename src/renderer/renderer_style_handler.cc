@@ -453,6 +453,29 @@ void RendererStyleHandler::ApplyCandidateWindowTheme(bool use_dark_mode,
   }
 }
 
+void RendererStyleHandler::ApplySumiCandidateWindowTheme(
+    bool dark, RendererStyle* style) {
+  struct Palette {
+    uint32_t canvas;
+    uint32_t text;
+    uint32_t secondary;
+    uint32_t heading;
+    uint32_t selected;
+    uint32_t accent;
+    uint32_t divider;
+  };
+  // Keep numbers and annotations quieter than the candidate text, but legible
+  // over both the canvas and the neutral selected-row fill.
+  constexpr Palette kDark{0x2b2b2b, 0xf4f4f4, 0xa6a6a6, 0xcacaca,
+                          0x383838, 0x44bff3, 0x424242};
+  constexpr Palette kLight{0xf6f6f6, 0x202020, 0x595959, 0x4d4d4d,
+                           0xe3e3e3, 0x006eaa, 0xd4d4d4};
+  const Palette& p = dark ? kDark : kLight;
+  ApplyCandidateWindowCustomColors(
+      p.canvas, p.text, p.selected, p.accent, p.divider, p.secondary, p.canvas,
+      p.secondary, p.heading, p.canvas, p.divider, p.canvas, p.secondary, style);
+}
+
 void RendererStyleHandler::ApplyCandidateWindowCustomColors(
     uint32_t background_color, uint32_t text_color,
     uint32_t selected_background_color, uint32_t selected_border_color,

@@ -1,4 +1,6 @@
-# Code signing policy
+# Mozkey code signing policy
+
+The policy below is retained for upstream Mozkey. See [Code signing policy](CODE_SIGNING.md) for Sumi.
 
 > **Current status:** Mozkey's publicly distributed Windows MSI releases are unsigned. The project is preparing to apply for the SignPath Foundation open-source code signing program. SignPath Foundation has not approved or signed Mozkey releases as of publication of this policy.
 

@@ -485,8 +485,10 @@ bool AddSegment(const absl::string_view key, const absl::string_view value,
   segment->set_key(std::move(normalized_key));
   segment->set_value_length(Util::CharsLen(normalized_value));
   segment->set_value(std::move(normalized_value));
-  segment->set_annotation(commands::Preedit::Segment::UNDERLINE);
-  if ((segment_type_mask & CONVERSION) && (segment_type_mask & FOCUSED)) {
+  if (segment_type_mask & CONVERSION) {
+    segment->set_is_converted(true);
+  }
+  if (segment->is_converted() && (segment_type_mask & FOCUSED)) {
     segment->set_annotation(commands::Preedit::Segment::HIGHLIGHT);
   } else {
     segment->set_annotation(commands::Preedit::Segment::UNDERLINE);

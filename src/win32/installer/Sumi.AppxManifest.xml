@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Sumi-specific code. See LICENSE-SUMI.md. -->
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+         xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+         xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+         xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+         IgnorableNamespaces="uap uap10 rescap">
+  <!-- Existing Sumi product identity from Partner Center. -->
+  <Identity Name="O-kagami.Sumi-IME" Publisher="CN=D2DC3A0E-88E8-439F-B44C-F616EB2DF3B6"
+            Version="1.0.0.0" ProcessorArchitecture="arm64" />
+  <Properties>
+    <DisplayName>Sumi墨-変換キー不要なIME</DisplayName>
+    <PublisherDisplayName>Sumi</PublisherDisplayName>
+    <Description>Sumi 日本語入力</Description>
+    <Logo>MsixAssets\StoreLogo.png</Logo>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22000.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+  <Resources>
+    <Resource Language="ja-JP" />
+  </Resources>
+  <Applications>
+    <Application Id="Settings" Executable="SumiSettings.exe"
+                 uap10:RuntimeBehavior="win32App" uap10:TrustLevel="mediumIL">
+      <uap:VisualElements DisplayName="Sumi 設定" Description="Sumi 日本語入力の設定"
+                          Square150x150Logo="MsixAssets\Square150x150Logo.png"
+                          Square44x44Logo="MsixAssets\Square44x44Logo.png" BackgroundColor="transparent" />
+    </Application>
+  </Applications>
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

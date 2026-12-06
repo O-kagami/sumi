@@ -282,6 +282,9 @@ HRESULT TsfRegistrar::RegisterCategories() {
       result = category->RegisterCategory(TsfProfile::GetTextServiceGuid(),
                                           kCategories[i],
                                           TsfProfile::GetTextServiceGuid());
+      if (FAILED(result)) {
+        return result;
+      }
     }
   }
 

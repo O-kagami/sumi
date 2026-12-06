@@ -541,7 +541,9 @@ mozc_cc_library(
         windows = [
             ":vlog",
             "//base/win32:ntdll_dll",
+            "//base/win32:sumi_ime_identity",
             "//base/win32:wide_char",
+            "//bazel/win32:ole32",
             "@com_microsoft_wil//:wil",
         ],
     ),

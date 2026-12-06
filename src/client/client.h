@@ -131,6 +131,13 @@ class Client : public ClientInterface {
   bool GetConfig(config::Config* config) override;
   bool SetConfig(const config::Config& config) override;
 
+  // The settings API is available only on servers that return a revision.
+  // Do not fall back to full replacement if the server lacks support.
+  bool GetConfigSnapshot(config::Config& config, uint64_t& revision);
+  config::ConfigPatch::Status PatchConfig(const config::ConfigPatch& patch,
+                                         config::Config& config,
+                                         uint64_t& revision);
+
   bool ClearUserHistory() override;
   bool ClearUserPrediction() override;
   bool ClearUnusedUserPrediction() override;
@@ -198,6 +205,7 @@ class Client : public ClientInterface {
   bool CreateSession();
   bool DeleteSession();
   bool CallCommand(commands::Input::CommandType type);
+  bool GetConfigResponse(commands::Output& output);
 
   // This method automatically re-launch mozc_server and
   // re-issue session id if it is not available.

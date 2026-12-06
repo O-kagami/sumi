@@ -566,6 +566,69 @@ TEST_F(CharacterFormManagerTest, ChunkNormalizationAndAlternativeTest) {
   }
 }
 
+TEST_F(CharacterFormManagerTest, IndependentDigitAndSymbolWidthOverrides) {
+  auto* manager = CharacterFormManager::GetCharacterFormManager();
+  manager->ClearHistory();
+  constexpr absl::string_view kInput = "Ａ（１２＋３４）！？、。「カナ」・　";
+  const struct {
+    bool digits;
+    bool symbols;
+    absl::string_view expected;
+  } cases[] = {
+      {false, false, kInput},
+      {true, false, "Ａ（12＋34）！？、。「カナ」・　"},
+      {false, true, "Ａ(１２+３４)!?、。「カナ」・　"},
+      {true, true, "Ａ(12+34)!?、。「カナ」・　"},
+  };
+  Config config;
+  for (const auto& c : cases) {
+    config.set_sumi_half_width_digits(c.digits);
+    config.set_sumi_half_width_symbols(c.symbols);
+    manager->ReloadConfig(config);
+    EXPECT_EQ(manager->ConvertPreeditString(kInput), c.expected);
+    EXPECT_EQ(manager->ConvertConversionString(kInput), c.expected);
+  }
+  EXPECT_EQ(manager->ConvertConversionString("＂＇－～＼"), "\"'-~\\");
+  EXPECT_EQ(manager->ConvertConversionString("”’−〜￥"), "\"'-~\\");
+
+  std::string primary, alternative;
+  ASSERT_TRUE(manager->ConvertConversionStringWithAlternative(
+      "１２３", &primary, &alternative));
+  EXPECT_EQ(primary, "123");
+  EXPECT_EQ(alternative, "１２３");
+  ASSERT_TRUE(manager->ConvertConversionStringWithAlternative(
+      "！", &primary, &alternative));
+  EXPECT_EQ(primary, "!");
+  EXPECT_EQ(alternative, "！");
+  EXPECT_EQ(manager->ConvertConversionString("１，２３４．５"), "1,234.5");
+}
+
+TEST_F(CharacterFormManagerTest, HalfWidthOverridesDoNotLearnTheForcedWidths) {
+  auto* manager = CharacterFormManager::GetCharacterFormManager();
+  manager->ClearHistory();
+  Config config;
+  config.set_sumi_half_width_digits(true);
+  config.set_sumi_half_width_symbols(true);
+  manager->ReloadConfig(config);
+  manager->GuessAndSetCharacterForm("!");
+  manager->GuessAndSetCharacterForm("123");
+  manager->SetLastNumberStyle(
+      {Config::HALF_WIDTH,
+       NumberUtil::NumberString::NUMBER_SEPARATED_ARABIC_HALFWIDTH});
+
+  config.clear_sumi_half_width_digits();
+  config.clear_sumi_half_width_symbols();
+  manager->ReloadConfig(config);
+  EXPECT_EQ(manager->GetConversionCharacterForm("0"), Config::FULL_WIDTH);
+  EXPECT_EQ(manager->GetConversionCharacterForm("!"), Config::FULL_WIDTH);
+  const auto style = manager->GetLastNumberStyle();
+  ASSERT_TRUE(style.has_value());
+  EXPECT_EQ(style->form, Config::FULL_WIDTH);
+  EXPECT_EQ(style->style,
+            NumberUtil::NumberString::NUMBER_SEPARATED_ARABIC_FULLWIDTH);
+  manager->ClearHistory();
+}
+
 TEST_F(CharacterFormManagerTest, GroupTest) {
   CharacterFormManager* manager =
       CharacterFormManager::GetCharacterFormManager();

@@ -38,7 +38,11 @@
 
 namespace {
 
-#ifdef GOOGLE_JAPANESE_INPUT_BUILD
+#if defined(SUMI_IME_PREVIEW)
+constexpr wchar_t kForwarder[] = L"sumi_tip64x.dll";
+constexpr wchar_t kX64Implementation[] = L"sumi_tip64.dll";
+constexpr wchar_t kArm64Implementation[] = L"sumi_tip64arm.dll";
+#elif defined(GOOGLE_JAPANESE_INPUT_BUILD)
 constexpr wchar_t kForwarder[] = L"GoogleIMEJaTIP64X.dll";
 constexpr wchar_t kX64Implementation[] = L"GoogleIMEJaTIP64.dll";
 constexpr wchar_t kArm64Implementation[] = L"GoogleIMEJaTIP64Arm.dll";
@@ -56,8 +60,12 @@ constexpr const wchar_t *kForbiddenImplementation = kX64Implementation;
 constexpr wchar_t kProcessArchitecture[] = L"x64";
 constexpr const wchar_t *kExpectedImplementation = kX64Implementation;
 constexpr const wchar_t *kForbiddenImplementation = kArm64Implementation;
+#elif defined(_M_IX86)
+constexpr wchar_t kProcessArchitecture[] = L"x86";
+constexpr wchar_t kExpectedImplementation[] = L"sumi_tip32.dll";
+constexpr const wchar_t *kForbiddenImplementation = kArm64Implementation;
 #else
-#error This smoke helper supports only ARM64 and x64.
+#error Unsupported TIP smoke host architecture.
 #endif
 
 void PrintModule(const wchar_t *label, const wchar_t *name, HMODULE module) {
@@ -77,9 +85,39 @@ void PrintModule(const wchar_t *label, const wchar_t *name, HMODULE module) {
   std::wprintf(L"%ls=%ls:LOADED:path=%ls\n", label, name, path);
 }
 
+HRESULT CreateFromDll(const wchar_t *path, IUnknown **object) {
+  // This mode tests a known unpacked artifact without installing or
+  // modifying a profile. The module stays loaded until the test exits.
+  const HMODULE dll = ::LoadLibraryExW(
+      path, nullptr,
+      LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+  if (dll == nullptr) {
+    return HRESULT_FROM_WIN32(::GetLastError());
+  }
+  using GetClassObject = HRESULT(WINAPI *)(REFCLSID, REFIID, void **);
+  const auto get_class_object = reinterpret_cast<GetClassObject>(
+      ::GetProcAddress(dll, "DllGetClassObject"));
+  if (get_class_object == nullptr) {
+    return HRESULT_FROM_WIN32(::GetLastError());
+  }
+  IClassFactory *factory = nullptr;
+  HRESULT result =
+      get_class_object(mozc::win32::TsfProfile::GetTextServiceGuid(),
+                       IID_IClassFactory, reinterpret_cast<void **>(&factory));
+  if (SUCCEEDED(result)) {
+    result = factory->CreateInstance(nullptr, IID_IUnknown,
+                                     reinterpret_cast<void **>(object));
+    factory->Release();
+  }
+  return result;
+}
+
 }  // namespace
 
-int main() {
+int wmain(int argc, wchar_t **argv) {
+  if (argc > 2) {
+    return 2;
+  }
   std::wprintf(L"process_architecture=%ls\n", kProcessArchitecture);
 
   mozc::ScopedCOMInitializer com_initializer;
@@ -91,12 +129,17 @@ int main() {
   }
 
   IUnknown *object = nullptr;
-  const HRESULT activation_result = ::CoCreateInstance(
-      mozc::win32::TsfProfile::GetTextServiceGuid(), nullptr,
-      CLSCTX_INPROC_SERVER, IID_IUnknown,
-      reinterpret_cast<void **>(&object));
+  HRESULT activation_result;
+  if (argc == 2) {
+    activation_result = CreateFromDll(argv[1], &object);
+  } else {
+    activation_result = ::CoCreateInstance(
+        mozc::win32::TsfProfile::GetTextServiceGuid(), nullptr,
+        CLSCTX_INPROC_SERVER, IID_IUnknown, reinterpret_cast<void **>(&object));
+  }
 
-  std::wprintf(L"CoCreateInstance=0x%08lX\n",
+  std::wprintf(L"%ls=0x%08lX\n",
+               argc == 2 ? L"CreateFromDll" : L"CoCreateInstance",
                static_cast<unsigned long>(activation_result));
   if (FAILED(activation_result) || object == nullptr) {
     if (object != nullptr) {

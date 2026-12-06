@@ -52,6 +52,8 @@
 #define IDS_OBSERVABLE_SUGGEST_WINDOW 131
 #define IDS_CANDIDATE_WINDOW 132
 #define IDS_INDICATOR_WINDOW 133
+#define IDS_SUMI_ASCII_CONVERT 134
+#define IDS_SUMI_ASCII_PASSTHROUGH 135
 
 // Historically, the TSF version of Mozc used the resource ID 102 for showing
 // IMM32 icon.  For this reason, we keep this ID for the product icon.
@@ -79,6 +81,12 @@
 #define IDI_IMM32_SIMPLE_BLACK 124
 #define IDI_IMM32_SIMPLE_WHITE 125
 #define IDI_IMM32_SIMPLE_HIGH_CONTRAST 126
+#define IDI_DIRECT_PRIVATE 301
+#define IDI_HIRAGANA_PRIVATE 302
+#define IDI_FULL_KATAKANA_PRIVATE 303
+#define IDI_HALF_ALPHANUMERIC_PRIVATE 304
+#define IDI_FULL_ALPHANUMERIC_PRIVATE 305
+#define IDI_HALF_KATAKANA_PRIVATE 306
 
 // Next default values for new objects
 //

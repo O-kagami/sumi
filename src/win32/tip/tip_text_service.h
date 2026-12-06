@@ -35,6 +35,7 @@
 #include <wil/com.h>
 #include <windows.h>
 
+#include <cstddef>
 #include <cstdint>
 
 namespace mozc {
@@ -76,6 +77,13 @@ class TipTextService : public IUnknown {
     uint32_t delay_millisec) = 0;
 
   // Returns the GUID atom for the display attributes.
+#if defined(SUMI_IME_PREVIEW)
+  virtual TfGuidAtom sumi_display_attribute(size_t index) const = 0;
+  virtual bool AllowsSumiUnderlineOverlay() const { return false; }
+  // Mask of SumiPreeditStyle pairs that need the overlay instead of a
+  // native TSF underline. Empty when native UI is required by the host.
+  virtual uint32_t SumiUnderlineFallbackStyles() const { return 0; }
+#else
   virtual TfGuidAtom input_attribute() const = 0;
   virtual TfGuidAtom converted_attribute() const = 0;
   // Defaults keep existing mocks/source users compatible.
@@ -85,6 +93,7 @@ class TipTextService : public IUnknown {
   virtual TfGuidAtom pending_roman_attribute() const {
     return TF_INVALID_GUIDATOM;
   }
+#endif
 
   // Returns the window handle of render callback window.
   // Returns nullptr if it is not available.

@@ -87,6 +87,11 @@ test:windows_env   --test_tag_filters=-nowin
 
 build:win_universal_installer --//:win_universal_installer
 
+# Separate identity and checked-in dictionary for a local Windows trial.
+build:sumi_ime_preview --define SUMI_IME_PREVIEW=1
+# Development MSIX whose TSF and runtime identities do not overlap the MSI.
+build:sumi_msix_input_test --config=sumi_ime_preview --define SUMI_MSIX_INPUT_TEST=1
+
 # Android specific options
 build:android_env --copt "-DOS_ANDROID"
 build:android_env --build_tag_filters=-noandroid

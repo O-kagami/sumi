@@ -624,6 +624,22 @@ TEST_F(ClientTest, SetConfig) {
   EXPECT_TRUE(client_->SetConfig(config));
 }
 
+TEST_F(ClientTest, SetConfigRejectsServerFailureWithoutChangingDirectKeys) {
+  ASSERT_TRUE(SetupConnection(0));
+  commands::Output mock_output;
+  mock_output.set_error_code(commands::Output::SESSION_FAILURE);
+  SetMockOutput(mock_output);
+
+  commands::KeyEvent key;
+  ASSERT_TRUE(KeyParser::ParseKey("Shift HENKAN", &key));
+  ASSERT_FALSE(client_->IsDirectModeCommand(key));
+
+  config::Config config = config::ConfigHandler::DefaultConfig();
+  config.set_session_keymap(config::Config::ATOK);
+  EXPECT_FALSE(client_->SetConfig(config));
+  EXPECT_FALSE(client_->IsDirectModeCommand(key));
+}
+
 TEST_F(ClientTest, GetConfig) {
   const int mock_id = 0;
   EXPECT_TRUE(SetupConnection(mock_id));
@@ -639,6 +655,47 @@ TEST_F(ClientTest, GetConfig) {
 
   EXPECT_EQ(config.verbose_level(), 2);
   EXPECT_EQ(config.incognito_mode(), true);
+}
+
+TEST_F(ClientTest, PatchConfigUsesRevisionAndDoesNotFallBackToReplacement) {
+  ASSERT_TRUE(SetupConnection(0));
+  commands::Output mock_output;
+  mock_output.set_id(0);
+  mock_output.mutable_config()->set_use_live_conversion(true);
+  SetMockOutput(mock_output);
+
+  config::Config config;
+  uint64_t revision = 0;
+  EXPECT_FALSE(client_->GetConfigSnapshot(config, revision));
+  EXPECT_EQ(revision, 0);
+  mock_output.set_config_revision(42);
+  SetMockOutput(mock_output);
+  ASSERT_TRUE(client_->GetConfigSnapshot(config, revision));
+  ASSERT_EQ(revision, 42);
+  EXPECT_TRUE(config.use_live_conversion());
+
+  config::ConfigPatch patch;
+  patch.set_expected_revision(revision);
+  patch.set_use_live_conversion(false);
+  EXPECT_EQ(client_->PatchConfig(patch, config, revision),
+            config::ConfigPatch::UNAVAILABLE);
+  EXPECT_EQ(revision, 42);
+  EXPECT_TRUE(config.use_live_conversion());
+
+  mock_output.set_config_revision(43);
+  mock_output.set_config_patch_status(config::ConfigPatch::CONFLICT);
+  SetMockOutput(mock_output);
+  EXPECT_EQ(client_->PatchConfig(patch, config, revision),
+            config::ConfigPatch::CONFLICT);
+  EXPECT_EQ(revision, 43);
+  EXPECT_TRUE(config.use_live_conversion());
+
+  commands::Input input;
+  GetGeneratedInput(&input);
+  EXPECT_EQ(input.type(), commands::Input::PATCH_CONFIG);
+  EXPECT_EQ(input.config_patch().expected_revision(), 42);
+  EXPECT_TRUE(input.config_patch().has_use_live_conversion());
+  EXPECT_FALSE(input.config_patch().use_live_conversion());
 }
 
 TEST_F(ClientTest, EnableCascadingWindow) {

@@ -30,7 +30,7 @@
 # Build rules for the Windows installer.
 
 load("@bazel_skylib//lib:selects.bzl", "selects")
-load("//:build_defs.bzl", "mozc_py_binary")
+load("//:build_defs.bzl", "mozc_cc_binary", "mozc_cc_library", "mozc_cc_test", "mozc_py_binary", "mozc_win32_cc_prod_binary")
 load("//:config.bzl", "BRANDING")
 
 package(default_visibility = ["//visibility:private"])
@@ -38,6 +38,97 @@ package(default_visibility = ["//visibility:private"])
 _TARGET_COMPATIBLE_WITH = [
     "@platforms//os:windows",
 ]
+
+mozc_cc_library(
+    name = "sumi_preview_update",
+    srcs = ["sumi_preview_update.cc"],
+    hdrs = ["sumi_preview_update.h"],
+    linkopts = [
+        "rstrtmgr.lib",
+        "taskschd.lib",
+        "oleaut32.lib",
+    ],
+    target_compatible_with = _TARGET_COMPATIBLE_WITH,
+    deps = [
+        "//base:const",
+        "//base:system_util",
+        "//base/win32:wide_char",
+        "//bazel/win32:advapi32",
+        "//ipc",
+        "//protocol:commands_cc_proto",
+        "//protocol:renderer_cc_proto",
+        "@com_google_absl//absl/time",
+        "@com_microsoft_wil//:wil",
+    ],
+)
+
+mozc_cc_test(
+    name = "sumi_preview_update_test",
+    srcs = ["sumi_preview_update_test.cc"],
+    target_compatible_with = _TARGET_COMPATIBLE_WITH + ["@platforms//cpu:arm64"] + select({
+        "//:sumi_ime_preview": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        ":sumi_preview_update",
+        "//base/file:temp_dir",
+        "//base/win32:wide_char",
+        "//testing:gunit_main",
+        "//testing:mozctest",
+        "@com_microsoft_wil//:wil",
+    ],
+)
+
+mozc_win32_cc_prod_binary(
+    name = "sumi_ime_registration",
+    srcs = ["sumi_ime_registration.cc"],
+    config_compatible_with = select({
+        "//:sumi_ime_preview": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    executable_name_map = {"Mozc": "sumi_ime_registration.exe"},
+    linkopts = ["shell32.lib", "user32.lib"],
+    # Windows Installer also runs this from its Binary table, before any
+    # app-local CRT in the MSI payload has been installed.
+    static_crt = True,
+    target_compatible_with = _TARGET_COMPATIBLE_WITH,
+    deps = [
+        ":sumi_preview_update",
+        "//base/win32:scoped_com",
+        "//win32/base:input_dll",
+        "//win32/base:tsf_profile",
+        "//win32/base:tsf_registrar",
+        "@com_microsoft_wil//:wil",
+    ],
+)
+
+mozc_win32_cc_prod_binary(
+    name = "sumi_msix_catalog",
+    srcs = ["sumi_msix_catalog.cc"],
+    executable_name_map = {"Mozc": "SumiMsixCatalog.exe"},
+    linkopts = [
+        "crypt32.lib",
+        "wintrust.lib",
+    ],
+    static_crt = True,
+    target_compatible_with = _TARGET_COMPATIBLE_WITH,
+)
+
+mozc_cc_binary(
+    name = "sumi_ime_smoke",
+    srcs = ["sumi_ime_smoke.cc"],
+    target_compatible_with = _TARGET_COMPATIBLE_WITH + ["@platforms//cpu:arm64"] + select({
+        "//:sumi_ime_preview": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//base/win32:scoped_com",
+        "//client",
+        "//protocol:commands_cc_proto",
+        "//protocol:config_cc_proto",
+        "//renderer:renderer_client",
+    ],
+)
 
 mozc_py_binary(
     # Note, "build_installer" cannot be used as a name here, since "install" is a keyword that
@@ -147,7 +238,10 @@ genrule(
         "//:enable_win_universal_installer": " --enable_win_universal_installer",
         "//conditions:default": "",
     }),
-    target_compatible_with = _TARGET_COMPATIBLE_WITH,
+    target_compatible_with = _TARGET_COMPATIBLE_WITH + select({
+        "//:sumi_ime_preview": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
     tools = [
         ":build_msi",
     ],

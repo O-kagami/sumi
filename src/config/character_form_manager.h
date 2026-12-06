@@ -62,6 +62,7 @@ class CharacterFormManager {
   Config::CharacterForm GetPreeditCharacterForm(absl::string_view input) const;
   Config::CharacterForm GetConversionCharacterForm(
       absl::string_view input) const;
+  bool HasHalfWidthDigitOverride() const;
 
   // Converts string according to the config rules.
   void ConvertPreeditString(absl::string_view input, std::string* output) const;

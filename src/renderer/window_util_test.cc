@@ -185,6 +185,91 @@ TEST_F(WindowUtilTest, MainWindow) {
       "Clamp when both sides are beyond the left edge");
 }
 
+TEST_F(WindowUtilTest, HorizontalGapSeparatesCandidatesOnEitherSide) {
+  // A secondary monitor can have a negative origin and a shorter work area
+  // than its display bounds (for example, when the taskbar takes up space).
+  const Rect working_area(-400, -200, 400, 200);
+  const Size candidate_size(120, 50);
+  const Point text_anchor(12, 0);
+  const auto place = [&](int preedit_top, int gap) {
+    const Rect preedit(-320, preedit_top, 48, 20);
+    return WindowUtil::GetWindowRectForMainWindowFromTargetPointAndPreedit(
+        Point(preedit.Left(), preedit.Bottom()), preedit, candidate_size,
+        text_anchor, working_area, /*vertical=*/false, gap);
+  };
+
+  // Exactly enough room including the gap. The candidate text still aligns
+  // with the preedit on the X axis.
+  const Rect below = place(-86, 16);
+  EXPECT_EQ(below.Left(), -332);
+  EXPECT_EQ(below.Top(), -50);
+  EXPECT_EQ(place(-86, 8).Top(), -58);
+  // One pixel less: keep the same clearance on the other side.
+  const Rect above = place(-85, 16);
+  EXPECT_EQ(above.Left(), below.Left());
+  EXPECT_EQ(above.Bottom(), -101);
+}
+
+TEST_F(WindowUtilTest, HorizontalAboveGapIsClampedToWorkingArea) {
+  const Rect working_area(0, 0, 200, 100);
+  const Rect preedit(50, 54, 30, 20);
+  const auto candidate =
+      WindowUtil::GetWindowRectForMainWindowFromTargetPointAndPreedit(
+          Point(preedit.Left(), preedit.Bottom()), preedit, Size(100, 50),
+          Point(10, 0), working_area, /*vertical=*/false,
+          /*preedit_gap=*/8);
+  EXPECT_EQ(candidate.Top(), working_area.Top());
+  EXPECT_LE(candidate.Bottom(), preedit.Top());
+}
+
+TEST_F(WindowUtilTest, HorizontalGapCanShrinkBelowToAvoidCoveringPreedit) {
+  const Rect working_area(0, 0, 200, 100);
+  const Rect preedit(50, 26, 30, 20);
+  const auto candidate =
+      WindowUtil::GetWindowRectForMainWindowFromTargetPointAndPreedit(
+          Point(preedit.Left(), preedit.Bottom()), preedit, Size(100, 50),
+          Point(10, 0), working_area, /*vertical=*/false, /*preedit_gap=*/8);
+  EXPECT_EQ(candidate.Top(), 50);
+  EXPECT_EQ(candidate.Bottom(), working_area.Bottom());
+}
+
+TEST_F(WindowUtilTest, MainPopupKeepsItsMarginAtBothSidesAndAbovePreedit) {
+  const Rect work(-600, -360, 600, 360);
+  const auto place = [&](int x, Size size) {
+    const Rect preedit(x, -44, 18, 20);
+    return WindowUtil::GetWindowRectForMainWindowFromTargetPointAndPreedit(
+        Point(x, preedit.Bottom()), preedit, size, Point(12, 0), work,
+        /*vertical=*/false, /*preedit_gap=*/16, /*work_area_margin=*/8);
+  };
+  const auto left = place(-598, Size(140, 200));
+  const auto right = place(-10, Size(140, 200));
+  EXPECT_EQ(left.Left(), work.Left() + 8);
+  EXPECT_EQ(right.Right(), work.Right() - 8);
+  EXPECT_EQ(left.Bottom(), -60);
+  EXPECT_EQ(right.Bottom(), -60);
+
+  const auto almost_full_width = place(-10, Size(596, 200));
+  EXPECT_EQ(almost_full_width.Left(), work.Left() + 2);
+  EXPECT_EQ(almost_full_width.Right(), work.Right() - 2);
+}
+
+TEST_F(WindowUtilTest, UsagePanelMovesToASideThatLeavesTheOutlineExposed) {
+  const Size panel(70, 60);
+  const Rect work(-200, -150, 200, 150);
+  const auto layout = [&](int x) {
+    return WindowUtil::GetSeparatedInfolistRect(
+        panel, Rect(x, -45, 65, 38), work, /*gap=*/12);
+  };
+  const auto right = layout(-190);
+  ASSERT_TRUE(right);
+  EXPECT_EQ(right->Left(), -113);
+  EXPECT_EQ(right->Bottom(), work.Bottom());
+  const auto left = layout(-70);
+  ASSERT_TRUE(left);
+  EXPECT_EQ(left->Right(), -82);
+  EXPECT_FALSE(layout(-135));  // Neither side can fit the entire panel.
+}
+
 TEST_F(WindowUtilTest, VerticalMainWindowFallsBackToRight) {
   const Point target_point(5, 50);
   const Rect preedit_rect(5, 50, 5, 20);
@@ -195,7 +280,7 @@ TEST_F(WindowUtilTest, VerticalMainWindowFallsBackToRight) {
   const Rect result =
       WindowUtil::GetWindowRectForMainWindowFromTargetPointAndPreedit(
           target_point, preedit_rect, window_size, zero_point_offset,
-          working_area, true);
+          working_area, /*vertical=*/true, /*preedit_gap=*/16);
 
   EXPECT_EQ(result.Left(), 10);
   EXPECT_EQ(result.Top(), 52);

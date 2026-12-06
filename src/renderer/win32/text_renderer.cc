@@ -39,6 +39,7 @@
 #include <wil/resource.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -55,6 +56,13 @@
 #include "protocol/renderer_style.pb.h"
 #include "renderer/win32/win32_dpi_util.h"
 #include "renderer/win32/win32_font_util.h"
+
+#if defined(SUMI_IME_PREVIEW)
+#include <dwrite_3.h>
+
+#include "config/sumi_font_catalog.h"
+#include "win32/base/sumi_bundled_font.h"
+#endif
 
 namespace mozc {
 namespace renderer {
@@ -410,6 +418,13 @@ class GdiTextRenderer : public TextRenderer {
     style_type_ = style_type;
   }
 
+  void SetGrayscaleAntialiasing(bool enabled) override {
+    if (grayscale_antialiasing_ != enabled) {
+      grayscale_antialiasing_ = enabled;
+      OnThemeChanged();
+    }
+  }
+
   void OnThemeChanged() override {
     // delete old fonts
     for (size_t i = 0; i < SIZE_OF_FONT_TYPE; ++i) {
@@ -420,7 +435,10 @@ class GdiTextRenderer : public TextRenderer {
 
     for (size_t i = 0; i < SIZE_OF_FONT_TYPE; ++i) {
       const auto font_type = static_cast<FONT_TYPE>(i);
-      const LOGFONTW log_font = GetLogFont(font_type, dpi_, style_type_);
+      LOGFONTW log_font = GetLogFont(font_type, dpi_, style_type_);
+      if (grayscale_antialiasing_) {
+        log_font.lfQuality = ANTIALIASED_QUALITY;
+      }
       render_info_[i].style = GetGdiDrawTextStyle(font_type);
       render_info_[i].font.reset(::CreateFontIndirectW(&log_font));
 
@@ -523,6 +541,7 @@ class GdiTextRenderer : public TextRenderer {
   wil::unique_hdc mem_dc_;
   uint32_t dpi_;
   RendererStyleHandler::RendererStyleType style_type_;
+  bool grayscale_antialiasing_ = false;
 };
 
 class DirectWriteTextRenderer : public TextRenderer {
@@ -579,6 +598,14 @@ class DirectWriteTextRenderer : public TextRenderer {
   void SetRendererStyleType(
       RendererStyleHandler::RendererStyleType style_type) override {
     style_type_ = style_type;
+  }
+
+  void SetGrayscaleAntialiasing(bool enabled) override {
+    antialias_mode_ = enabled ? D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE
+                              : D2D1_TEXT_ANTIALIAS_MODE_DEFAULT;
+    if (dc_render_target_) {
+      dc_render_target_->SetTextAntialiasMode(antialias_mode_);
+    }
   }
 
   void OnThemeChanged() override {
@@ -1023,19 +1050,28 @@ class DirectWriteTextRenderer : public TextRenderer {
   }
 
   wil::com_ptr_nothrow<IDWriteTextFormat> CreateFormat(const LOGFONT& logfont) {
-    HRESULT hr = S_OK;
     wil::com_ptr_nothrow<IDWriteFont> font;
-    hr = dwrite_interop_->CreateFontFromLOGFONT(&logfont, font.put());
-    if (FAILED(hr)) {
-      return nullptr;
-    }
     wil::com_ptr_nothrow<IDWriteFontFamily> font_family;
-    hr = font->GetFontFamily(font_family.put());
-    if (FAILED(hr)) {
-      return nullptr;
+    IDWriteFontCollection* local_collection = nullptr;
+#if defined(SUMI_IME_PREVIEW)
+    local_collection = GetBundledCollection(logfont);
+    if (local_collection != nullptr &&
+        (FAILED(local_collection->GetFontFamily(0, font_family.put())) ||
+         FAILED(font_family->GetFirstMatchingFont(
+             static_cast<DWRITE_FONT_WEIGHT>(logfont.lfWeight),
+             DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+             font.put())))) {
+      local_collection = nullptr;
+    }
+#endif
+    if (local_collection == nullptr) {
+      if (FAILED(dwrite_interop_->CreateFontFromLOGFONT(&logfont, font.put())) ||
+          FAILED(font->GetFontFamily(font_family.put()))) {
+        return nullptr;
+      }
     }
     wil::com_ptr_nothrow<IDWriteLocalizedStrings> localized_family_names;
-    hr = font_family->GetFamilyNames(localized_family_names.put());
+    HRESULT hr = font_family->GetFamilyNames(localized_family_names.put());
     if (FAILED(hr)) {
       return nullptr;
     }
@@ -1073,10 +1109,57 @@ class DirectWriteTextRenderer : public TextRenderer {
 
     wil::com_ptr_nothrow<IDWriteTextFormat> format;
     hr = dwrite_factory_->CreateTextFormat(
-        family_name.c_str(), nullptr, font->GetWeight(), font->GetStyle(),
-        font->GetStretch(), font_size, locale_name, format.put());
-    return format;
+        family_name.c_str(), local_collection, font->GetWeight(),
+        font->GetStyle(), font->GetStretch(), font_size, locale_name,
+        format.put());
+    return SUCCEEDED(hr) ? format : nullptr;
   }
+
+#if defined(SUMI_IME_PREVIEW)
+  IDWriteFontCollection* GetBundledCollection(const LOGFONTW& font) {
+    const auto id = config::FindSumiFontId(
+        mozc::win32::WideToUtf8(font.lfFaceName));
+    const auto* family = config::FindSumiFont(id);
+    if (family == nullptr || family->file_stem.empty()) {
+      return nullptr;
+    }
+    const uint32_t weight = config::IsSumiTypefaceValid(id, font.lfWeight)
+                                ? font.lfWeight : FW_NORMAL;
+    if (bundled_font_id_ != id) {
+      bundled_font_id_ = id;
+      bundled_fonts_ = {};
+    }
+    auto& entry = bundled_fonts_[weight / 100];
+    if (!entry.attempted) {
+      entry.attempted = true;
+      const auto path = mozc::win32::SumiBundledFontPath(id, weight);
+      wil::com_ptr_nothrow<IDWriteFactory5> factory;
+      wil::com_ptr_nothrow<IDWriteFontFile> file;
+      wil::com_ptr_nothrow<IDWriteFontSetBuilder1> builder;
+      wil::com_ptr_nothrow<IDWriteFontSet> set;
+      if (!path.empty() &&
+          SUCCEEDED(dwrite_factory_->QueryInterface(
+              __uuidof(IDWriteFactory5), factory.put_void())) &&
+          SUCCEEDED(factory->CreateFontSetBuilder(builder.put())) &&
+          SUCCEEDED(factory->CreateFontFileReference(path.c_str(), nullptr,
+                                                     file.put())) &&
+          SUCCEEDED(builder->AddFontFile(file.get())) &&
+          SUCCEEDED(builder->CreateFontSet(set.put()))) {
+        factory->CreateFontCollectionFromFontSet(set.get(), entry.collection.put());
+      }
+    }
+    return entry.collection.get();
+  }
+
+  struct BundledFontEntry {
+    bool attempted = false;
+    wil::com_ptr_nothrow<IDWriteFontCollection1> collection;
+  };
+  // Reuse selected font faces across candidate updates; unrelated families
+  // are never loaded into the app-hosted or external renderer.
+  int32_t bundled_font_id_ = -1;
+  std::array<BundledFontEntry, 10> bundled_fonts_;
+#endif
 
   void CreateRenderTargetIfNecessary() const {
     if (dc_render_target_) {
@@ -1087,6 +1170,9 @@ class DirectWriteTextRenderer : public TextRenderer {
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE),
         0, 0, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_FEATURE_LEVEL_DEFAULT);
     d2d2_factory_->CreateDCRenderTarget(&property, &dc_render_target_);
+    if (dc_render_target_) {
+      dc_render_target_->SetTextAntialiasMode(antialias_mode_);
+    }
   }
 
   wil::com_ptr_nothrow<ID2D1Factory> d2d2_factory_;
@@ -1096,6 +1182,7 @@ class DirectWriteTextRenderer : public TextRenderer {
   std::vector<RenderInfo> render_info_;
   uint32_t dpi_;
   RendererStyleHandler::RendererStyleType style_type_;
+  D2D1_TEXT_ANTIALIAS_MODE antialias_mode_ = D2D1_TEXT_ANTIALIAS_MODE_DEFAULT;
 };
 
 }  // namespace

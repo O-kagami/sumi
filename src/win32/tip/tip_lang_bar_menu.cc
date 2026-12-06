@@ -46,6 +46,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "absl/base/casts.h"
@@ -57,6 +58,14 @@
 #include "win32/tip/tip_dll_module.h"
 #include "win32/tip/tip_lang_bar_callback.h"
 #include "win32/tip/tip_resource.h"
+
+#if defined(SUMI_IME_PREVIEW)
+#include "config/config_handler.h"
+#include "config/sumi_font_catalog.h"
+#include "protocol/config.pb.h"
+#include "win32/base/sumi_bundled_font.h"
+#include "win32/base/sumi_diagnostic_log.h"
+#endif
 
 namespace mozc {
 namespace win32 {
@@ -99,6 +108,15 @@ bool ReadUseLightThemeRegistryValue(const wchar_t* value_name,
 }
 
 COLORREF GetTaskbarTextColor() {
+#if defined(SUMI_IME_PREVIEW)
+  HIGHCONTRASTW contrast = {};
+  contrast.cbSize = sizeof(contrast);
+  if (::SystemParametersInfoW(SPI_GETHIGHCONTRAST, contrast.cbSize, &contrast,
+                              0) &&
+      (contrast.dwFlags & HCF_HIGHCONTRASTON) != 0) {
+    return ::GetSysColor(COLOR_WINDOWTEXT);
+  }
+#endif
   bool use_light_theme = true;
 
   // The taskbar is Windows system UI, so SystemUsesLightTheme is the primary
@@ -222,7 +240,11 @@ std::string GetIconStringIfNecessary(UINT icon_id) {
     case IDI_FULL_KATAKANA_NT:
       return "ア";
     case IDI_HALF_ALPHANUMERIC_NT:
+#if defined(SUMI_IME_PREVIEW)
+      return "A";
+#else
       return "_A";
+#endif
     case IDI_FULL_ALPHANUMERIC_NT:
       return "Ａ";
     case IDI_HALF_KATAKANA_NT:
@@ -243,7 +265,11 @@ std::string GetThemeIconString(UINT icon_id) {
     case IDI_FULL_KATAKANA:
       return "ア";
     case IDI_HALF_ALPHANUMERIC:
+#if defined(SUMI_IME_PREVIEW)
+      return "A";
+#else
       return "_A";
+#endif
     case IDI_FULL_ALPHANUMERIC:
       return "Ａ";
     case IDI_HALF_KATAKANA:
@@ -252,11 +278,88 @@ std::string GetThemeIconString(UINT icon_id) {
   return "";
 }
 
+#if defined(SUMI_IME_PREVIEW)
+// GDI can map a request for FW_LIGHT on "Yu Gothic UI" to the regular face.
+constexpr std::wstring_view kYuGothicUiLight = L"Yu Gothic UI Light";
+constexpr std::wstring_view kYuGothicUiRegular = L"Yu Gothic UI";
+
+UINT SumiModeIconId(UINT icon_id, bool private_input) {
+  switch (icon_id) {
+    case IDI_DIRECT:
+      return private_input ? IDI_DIRECT_PRIVATE : icon_id;
+    case IDI_HIRAGANA:
+      return private_input ? IDI_HIRAGANA_PRIVATE : icon_id;
+    case IDI_FULL_KATAKANA:
+      return private_input ? IDI_FULL_KATAKANA_PRIVATE : icon_id;
+    case IDI_HALF_ALPHANUMERIC:
+      return private_input ? IDI_HALF_ALPHANUMERIC_PRIVATE : icon_id;
+    case IDI_FULL_ALPHANUMERIC:
+      return private_input ? IDI_FULL_ALPHANUMERIC_PRIVATE : icon_id;
+    case IDI_HALF_KATAKANA:
+      return private_input ? IDI_HALF_KATAKANA_PRIVATE : icon_id;
+    case IDI_DISABLED:
+      return icon_id;
+    default:
+      return 0;
+  }
+}
+
+int SumiTaskbarIconSize() {
+  // TSF's GetIcon has no HWND and can run in a DPI-unaware application.
+  // Prefer the shell's DPI, not that of the application hosting this TIP.
+  const HWND taskbar = ::FindWindowW(L"Shell_TrayWnd", nullptr);
+  if (taskbar != nullptr) {
+    if (const UINT dpi = ::GetDpiForWindow(taskbar); dpi != 0) {
+      return ::GetSystemMetricsForDpi(SM_CYSMICON, dpi);
+    }
+  }
+  return ::GetSystemMetrics(SM_CYSMICON);
+}
+#endif
+
 // Loads an icon which is appropriate for the current theme.
 // An icon ID 0 represents "no icon".
 HICON LoadIconFromResource(HINSTANCE instance, UINT icon_id,
-                           bool show_privacy_shield = false) {
+                           bool show_privacy_shield = false,
+                           std::wstring_view mode_icon_font = {},
+                           uint32_t mode_icon_size_percent = 100,
+                           uint32_t mode_icon_weight = 0) {
   const auto icon_size = ::GetSystemMetrics(SM_CYSMICON);
+
+#if defined(SUMI_IME_PREVIEW)
+  if (const UINT mode_id = SumiModeIconId(icon_id, show_privacy_shield);
+      mode_id != 0) {
+    const int size = SumiTaskbarIconSize();
+    const COLORREF foreground = GetTaskbarTextColor();
+    if (!mode_icon_font.empty() && icon_id != IDI_DISABLED) {
+      const std::string glyph = GetThemeIconString(icon_id);
+      const bool use_light_ui_face =
+          mode_icon_weight == 0 && mode_icon_font == kYuGothicUiLight;
+      // Keep the previous ASCII weight for users who chose the UI Light font.
+      const bool regular_ascii = use_light_ui_face && glyph == "A";
+      const auto face = regular_ascii ? kYuGothicUiRegular : mode_icon_font;
+      const int weight = mode_icon_weight != 0
+                             ? static_cast<int>(mode_icon_weight)
+                         : use_light_ui_face
+                             ? (regular_ascii ? FW_NORMAL : FW_LIGHT)
+                             : FW_MEDIUM;
+      if (HICON rendered = TextIcon::CreateAntialiasedIcon(
+              size, glyph, face, foreground,
+              show_privacy_shield, mode_icon_size_percent, weight)) {
+        return rendered;
+      }
+    }
+    // Fall back to an original Sumi glyph if the face or glyph is missing.
+    wil::unique_hicon source(static_cast<HICON>(::LoadImageW(
+        instance, MAKEINTRESOURCEW(mode_id), IMAGE_ICON, size, size, 0)));
+    if (HICON themed = CreateTaskbarThemeColoredAlphaIcon(
+            source.get(), foreground)) {
+      return themed;
+    }
+    // If the resource cannot be themed, preserve the existing text/badge
+    // fallback rather than returning the white silhouette in light mode.
+  }
+#endif
 
   // The bundled ms_disabled_a.ico has a fixed white alpha foreground.
   // Recolor that exact alpha silhouette to the current taskbar foreground so
@@ -361,6 +464,7 @@ HRESULT TipLangBarMenuDataArray::Init(HINSTANCE instance,
     data.flags_ = menu[i].flags_;
     data.item_id_ = menu[i].item_id_;
     data.text_id_ = menu[i].text_id_;
+    data.submenu_size_ = menu[i].submenu_size_;
     data.length_ = length;
     data.icon_id_for_non_theme_ = menu[i].icon_id_for_non_theme_;
     data.icon_id_for_theme_ = menu[i].icon_id_for_theme_;
@@ -451,7 +555,12 @@ STDMETHODIMP TipLangBarButton::OnClick(TfLBIClick click, POINT point,
     return S_OK;
   }
   if (click == TF_LBI_CLK_LEFT) {
-    return lang_bar_callback_->OnItemClick(item_info_.szDescription);
+    const HRESULT result =
+        lang_bar_callback_->OnItemClick(item_info_.szDescription);
+#if defined(SUMI_IME_PREVIEW)
+    sumi_diagnostics::Record(sumi_diagnostics::Event::kModeClick, result);
+#endif
+    return result;
   }
 
   // If context menu is disabled, do nothing.
@@ -460,49 +569,11 @@ STDMETHODIMP TipLangBarButton::OnClick(TfLBIClick click, POINT point,
   }
 
   wil::unique_hmenu menu(::CreatePopupMenu());
-  for (size_t i = 0; i < menu_data_size(); ++i) {
-    TipLangBarMenuData* data = menu_data(i);
-    const UINT id = static_cast<UINT>(data->item_id_);
-    MENUITEMINFO info = {};
-    info.cbSize = CCSIZEOF_STRUCT(MENUITEMINFO, hbmpItem);
-    if (data->flags_ == TF_LBMENUF_SEPARATOR) {
-      info.fMask |= MIIM_FTYPE;
-      info.fType |= MFT_SEPARATOR;
-    } else {
-      info.fMask |= MIIM_ID;
-      info.wID = id;
-
-      info.fMask |= MIIM_FTYPE;
-      info.fType |= MFT_STRING;
-
-      info.fMask |= MIIM_STRING;
-      info.dwTypeData = data->text_;
-
-      switch (data->flags_) {
-        case TF_LBMENUF_RADIOCHECKED:
-          info.fMask |= MIIM_STATE;
-          info.fState |= MFS_CHECKED;
-          info.fMask |= MIIM_FTYPE;
-          info.fType |= MFT_RADIOCHECK;
-          break;
-        case TF_LBMENUF_CHECKED:
-          info.fMask |= MIIM_STATE;
-          info.fState |= MFS_CHECKED;
-          break;
-        case TF_LBMENUF_SUBMENU:
-          // TODO(yukawa): Support this.
-          break;
-        case TF_LBMENUF_GRAYED:
-          info.fMask |= MIIM_STATE;
-          info.fState |= MFS_GRAYED;
-          break;
-        default:
-          info.fMask |= MIIM_STATE;
-          info.fState |= MFS_ENABLED;
-          break;
-      }
-    }
-    ::InsertMenuItem(menu.get(), i, TRUE, &info);
+  if (!menu) {
+    return E_OUTOFMEMORY;
+  }
+  if (const HRESULT hr = PopulateContextMenu(menu.get()); FAILED(hr)) {
+    return hr;
   }
 
   // Caveats: TPM_NONOTIFY is important because the attached window may
@@ -530,6 +601,78 @@ STDMETHODIMP TipLangBarButton::OnClick(TfLBIClick click, POINT point,
   }
   return lang_bar_callback_->OnMenuSelect(
       static_cast<TipLangBarCallback::ItemId>(result));
+}
+
+HRESULT TipLangBarButton::PopulateContextMenu(HMENU menu) {
+  HMENU submenu = nullptr;  // Owned by the top-level HMENU after insertion.
+  size_t submenu_end = 0;
+  for (size_t i = 0; i < menu_data_size(); ++i) {
+    TipLangBarMenuData* data = menu_data(i);
+    const UINT id = static_cast<UINT>(data->item_id_);
+    MENUITEMINFOW info = {};
+    info.cbSize = CCSIZEOF_STRUCT(MENUITEMINFOW, hbmpItem);
+    if (data->flags_ == TF_LBMENUF_SEPARATOR) {
+      info.fMask |= MIIM_FTYPE;
+      info.fType |= MFT_SEPARATOR;
+    } else {
+      info.fMask |= MIIM_ID;
+      info.wID = id;
+
+      info.fMask |= MIIM_FTYPE;
+      info.fType |= MFT_STRING;
+
+      info.fMask |= MIIM_STRING;
+      info.dwTypeData = data->text_;
+
+      switch (data->flags_) {
+        case TF_LBMENUF_RADIOCHECKED:
+          info.fMask |= MIIM_STATE;
+          info.fState |= MFS_CHECKED;
+          info.fMask |= MIIM_FTYPE;
+          info.fType |= MFT_RADIOCHECK;
+          break;
+        case TF_LBMENUF_CHECKED:
+          info.fMask |= MIIM_STATE;
+          info.fState |= MFS_CHECKED;
+          break;
+        case TF_LBMENUF_GRAYED:
+          info.fMask |= MIIM_STATE;
+          info.fState |= MFS_GRAYED;
+          break;
+        default:
+          info.fMask |= MIIM_STATE;
+          info.fState |= MFS_ENABLED;
+          break;
+      }
+#if defined(SUMI_IME_PREVIEW)
+      if (!lang_bar_callback_->CanSelectMenuItem(
+              static_cast<TipLangBarCallback::ItemId>(id))) {
+        info.fState |= MFS_GRAYED;
+      }
+#endif
+    }
+    const HMENU current = i < submenu_end ? submenu : menu;
+    wil::unique_hmenu child;
+    if (data->submenu_size_ != 0) {
+      if (current != menu || data->submenu_size_ >= menu_data_size() - i) {
+        return E_INVALIDARG;
+      }
+      child.reset(::CreatePopupMenu());
+      if (!child) {
+        return E_OUTOFMEMORY;
+      }
+      info.fMask = (info.fMask & ~MIIM_ID) | MIIM_SUBMENU;
+      info.hSubMenu = child.get();
+    }
+    if (!::InsertMenuItemW(current, ::GetMenuItemCount(current), TRUE, &info)) {
+      return E_FAIL;
+    }
+    if (child) {
+      submenu = child.release();
+      submenu_end = i + 1 + data->submenu_size_;
+    }
+  }
+  return S_OK;
 }
 
 // Implements the ITfLangBarItemButton::GetText() function.
@@ -560,6 +703,12 @@ STDMETHODIMP TipLangBarButton::AdviseSink(REFIID interface_id,
 
   // Return the cookie of this object.
   *cookie = kTipLangBarMenuCookie;
+#if defined(SUMI_IME_PREVIEW)
+  if (!IsMenuButton()) {
+    sumi_diagnostics::Record(sumi_diagnostics::Event::kModeSinkAttached, S_OK,
+                             /*attached=*/1);
+  }
+#endif
   return S_OK;
 }
 
@@ -574,6 +723,12 @@ STDMETHODIMP TipLangBarButton::UnadviseSink(DWORD cookie) {
   // Release the copy of this event.
   item_sink_.reset();
 
+#if defined(SUMI_IME_PREVIEW)
+  if (!IsMenuButton()) {
+    sumi_diagnostics::Record(sumi_diagnostics::Event::kModeSinkAttached, S_OK,
+                             /*attached=*/0);
+  }
+#endif
   return S_OK;
 }
 
@@ -827,11 +982,33 @@ STDMETHODIMP TipLangBarToggleButton::InitMenu(ITfMenu* menu) {
     return result;
   }
 
-  // Add the menu items of this object to the given ITfMenu object.
+  // Child rows keep their original indices for OnMenuSelect().
+  wil::com_ptr_nothrow<ITfMenu> submenu;
+  size_t submenu_end = 0;
   for (size_t i = 0; i < menu_data_size(); ++i) {
     const TipLangBarMenuData* data = menu_data(i);
-    result = menu->AddMenuItem(i, data->flags_, nullptr, nullptr, data->text_,
-                               data->length_, nullptr);
+    DWORD flags = data->flags_;
+#if defined(SUMI_IME_PREVIEW)
+    if (!lang_bar_callback_->CanSelectMenuItem(
+            static_cast<TipLangBarCallback::ItemId>(data->item_id_))) {
+      flags |= TF_LBMENUF_GRAYED;
+    }
+#endif
+    if (data->submenu_size_ != 0) {
+      if (i < submenu_end || data->submenu_size_ >= menu_data_size() - i) {
+        return E_INVALIDARG;
+      }
+      result = menu->AddMenuItem(i, flags | TF_LBMENUF_SUBMENU, nullptr, nullptr,
+                                  data->text_, data->length_, submenu.put());
+      if (result == S_OK && !submenu) {
+        return E_FAIL;
+      }
+      submenu_end = i + 1 + data->submenu_size_;
+    } else {
+      ITfMenu* current = i < submenu_end ? submenu.get() : menu;
+      result = current->AddMenuItem(i, flags, nullptr, nullptr, data->text_,
+                                    data->length_, nullptr);
+    }
     if (result != S_OK) {
       break;
     }
@@ -847,7 +1024,7 @@ STDMETHODIMP TipLangBarToggleButton::OnMenuSelect(UINT menu_id) {
   if (data == nullptr) {
     return E_INVALIDARG;
   }
-  if (data->item_id_ == TipLangBarCallback::kCancel) {
+  if (data->item_id_ == TipLangBarCallback::kCancel || data->submenu_size_ != 0) {
     return S_OK;
   }
   const HRESULT result = lang_bar_callback_->OnMenuSelect(
@@ -867,6 +1044,14 @@ STDMETHODIMP TipLangBarToggleButton::GetIcon(HICON* icon) {
     return E_INVALIDARG;
   }
 
+#if defined(SUMI_IME_PREVIEW)
+  if (!IsMenuButton() && !disabled_) {
+    // Windows can ask for the icon in a host that missed the notification or
+    // never received keyboard focus. Read the saved appearance on demand too.
+    UpdateModeIconAppearance();
+  }
+#endif
+
   // MSIME 2012 shows special icon when the LangBar item is disabled. Here we
   // adopt this behavior for the consistency.
   // TODO(yukawa): Refactor this design. We should split TipLangBarToggleButton
@@ -880,8 +1065,23 @@ STDMETHODIMP TipLangBarToggleButton::GetIcon(HICON* icon) {
   //  calling DestroyIcon.
   *icon = LoadIconFromResource(TipDllModule::module_handle(),
                                data.icon_id_for_theme_,
-                               private_input_ && !disabled_);
-  return (*icon ? S_OK : E_FAIL);
+                               private_input_ && !disabled_,
+                               mode_icon_font_, mode_icon_size_percent_,
+                               mode_icon_weight_);
+  const HRESULT result = *icon ? S_OK : E_FAIL;
+#if defined(SUMI_IME_PREVIEW)
+  if (!IsMenuButton()) {
+    // GetInfo also calls GetIcon. Do not emit another record for the same
+    // outcome; neither call proves that Windows actually painted the icon.
+    const auto outcome = std::pair(data.item_id_, result);
+    if (last_diagnostic_icon_ != outcome) {
+      last_diagnostic_icon_ = outcome;
+      sumi_diagnostics::Record(sumi_diagnostics::Event::kModeIcon, result,
+                               data.item_id_);
+    }
+  }
+#endif
+  return result;
 }
 
 HRESULT TipLangBarToggleButton::Init(
@@ -896,7 +1096,13 @@ HRESULT TipLangBarToggleButton::Init(
   wchar_t buffer[ABSL_ARRAYSIZE(menu_data_for_disabled_.text_)];
   ::LoadString(instance, string_id, buffer, std::size(buffer));
   description_for_enabled_ = buffer;
-  return TipLangBarButton::Init(instance, string_id, menu, count);
+  const HRESULT result = TipLangBarButton::Init(instance, string_id, menu, count);
+#if defined(SUMI_IME_PREVIEW)
+  if (SUCCEEDED(result) && !IsMenuButton()) {
+    ReloadModeIconAppearance();
+  }
+#endif
+  return result;
 }
 
 // Implements the IMozcToggleButtonMenu::SelectMenuItem() function.
@@ -908,21 +1114,30 @@ HRESULT TipLangBarToggleButton::SelectMenuItem(UINT menu_id) {
   for (size_t i = 0; i < menu_data_size(); ++i) {
     TipLangBarMenuData* data = menu_data(i);
     if (data->item_id_ == menu_id) {
-      if ((data->flags_ & TF_LBMENUF_RADIOCHECKED) != 0 ||
+      if ((data->flags_ & TF_LBMENUF_RADIOCHECKED) == 0 ||
           menu_selected_ != static_cast<UINT>(i)) {
         item_state_changed |= true;
       }
       data->flags_ |= TF_LBMENUF_RADIOCHECKED;
       menu_selected_ = static_cast<UINT>(i);
     } else {
-      if (data->flags_ != 0) {
+      if ((data->flags_ & TF_LBMENUF_RADIOCHECKED) != 0) {
         item_state_changed |= true;
       }
       data->flags_ &= ~TF_LBMENUF_RADIOCHECKED;
     }
   }
   if (item_state_changed) {
-    TipLangBarButton::OnUpdate(TF_LBI_ICON | TF_LBI_STATUS | TF_LBI_TEXT);
+    const HRESULT update =
+        TipLangBarButton::OnUpdate(TF_LBI_ICON | TF_LBI_STATUS | TF_LBI_TEXT);
+#if defined(SUMI_IME_PREVIEW)
+    if (!IsMenuButton()) {
+      sumi_diagnostics::Record(sumi_diagnostics::Event::kModeChanged, update,
+                               menu_id);
+    }
+#else
+    (void)update;
+#endif
   }
   return S_OK;
 }
@@ -946,7 +1161,58 @@ HRESULT TipLangBarToggleButton::RefreshIconForThemeChange() {
   return TipLangBarButton::OnUpdate(TF_LBI_ICON);
 }
 
+#if defined(SUMI_IME_PREVIEW)
+void TipLangBarToggleButton::ReloadModeIconAppearance() {
+  if (UpdateModeIconAppearance()) {
+    TipLangBarButton::OnUpdate(TF_LBI_ICON);
+  }
+}
+
+bool TipLangBarToggleButton::UpdateModeIconAppearance() {
+  // Do not notify the sink here: OnUpdate can call GetIcon again.
+  config::ConfigHandler::Reload();
+  const auto config = config::ConfigHandler::GetSharedConfig();
+  const int32_t id = config->windows_ime_mode_font();
+  uint32_t weight = config->windows_ime_mode_font_weight();
+  if (!config::IsSumiTypefaceValid(id, weight)) {
+    weight = 0;
+  }
+  const auto* font = config::FindSumiFont(id);
+  const bool bundled = font && !font->file_stem.empty();
+  if (bundled && weight == 0) {
+    weight = FW_NORMAL;
+  }
+  const uint32_t size = config->windows_ime_mode_size_percent();
+  const bool font_changed =
+      mode_icon_font_id_ != id || mode_icon_weight_ != weight;
+  if (!font_changed && mode_icon_size_percent_ == size) {
+    return false;
+  }
+  if (font_changed) {
+    mode_icon_private_font_.reset();
+    mode_icon_font_ = SumiGdiFontName(id, weight);
+    if (bundled) {
+      mode_icon_private_font_.emplace(SumiBundledFontPath(id, weight));
+      if (!mode_icon_private_font_->loaded()) {
+        mode_icon_font_.clear();  // Keep the themed resource fallback.
+      }
+    }
+    mode_icon_font_id_ = id;
+    mode_icon_weight_ = weight;
+  }
+  mode_icon_size_percent_ = size;
+  return true;
+}
+#endif
+
 HRESULT TipLangBarToggleButton::SetEnabled(bool enabled) {
+#if defined(SUMI_IME_PREVIEW)
+  // UpdateMenu calls this during ordinary typing, even if the mode is the
+  // same. Only invalidate the taskbar icon when its enabled state changes.
+  if (!IsMenuButton() && enabled == !disabled_) {
+    return S_OK;
+  }
+#endif
   disabled_ = !enabled;
 
   // For menu-button, use parent implementation.
@@ -959,15 +1225,22 @@ HRESULT TipLangBarToggleButton::SetEnabled(bool enabled) {
   // TODO(yukawa): Refactor this design. We should split TipLangBarToggleButton
   //     into two different classes anyway.
   SetContextMenuEnabled(enabled);
+  HRESULT result = S_OK;
   if (enabled) {
-    const HRESULT result = SelectMenuItem(menu_data(menu_selected_)->item_id_);
+    result = SelectMenuItem(menu_data(menu_selected_)->item_id_);
     SetDescription(description_for_enabled_);
-    TipLangBarButton::OnUpdate(TF_LBI_ICON | TF_LBI_STATUS | TF_LBI_TEXT);
-    return result;
+  } else {
+    SetDescription(menu_data_for_disabled_.text_);
   }
-  SetDescription(menu_data_for_disabled_.text_);
-  TipLangBarButton::OnUpdate(TF_LBI_ICON | TF_LBI_STATUS | TF_LBI_TEXT);
-  return S_OK;
+  const HRESULT update =
+      TipLangBarButton::OnUpdate(TF_LBI_ICON | TF_LBI_STATUS | TF_LBI_TEXT);
+#if defined(SUMI_IME_PREVIEW)
+  sumi_diagnostics::Record(sumi_diagnostics::Event::kModeEnabled, update,
+                           enabled);
+#else
+  (void)update;
+#endif
+  return result;
 }
 
 // Implements the constructor of the TipSystemLangBarMenu class.

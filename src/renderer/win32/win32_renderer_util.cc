@@ -32,6 +32,7 @@
 #include <atlbase.h>
 #include <atltypes.h>
 #include <commctrl.h>  // for CCSIZEOF_STRUCT
+#include <dwmapi.h>
 #include <windows.h>
 #include <winuser.h>
 
@@ -44,11 +45,14 @@
 #include <memory>
 #include <optional>
 #include <utility>
+#include <vector>
 
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "base/win32/win_util.h"
+#include "config/sumi_underline_level.h"
 #include "protocol/renderer_command.pb.h"
+#include "renderer/win32/win32_dpi_util.h"
 #include "renderer/window_effect_util.h"
 
 namespace mozc {
@@ -59,6 +63,7 @@ namespace {
 
 constexpr wchar_t kRendererShadowWindowClassName[] =
     L"MozcRendererShadowWindow";
+constexpr wchar_t kPreeditUnderlineWindowClass[] = L"SumiPreeditUnderline";
 constexpr uint32_t kDefaultDpi = 96;
 constexpr uint32_t kMinOpacityPercent = 20;
 constexpr uint32_t kMaxOpacityPercent = 100;
@@ -84,6 +89,15 @@ bool RegisterRendererShadowWindowClass() {
   window_class.lpszClassName = kRendererShadowWindowClassName;
   atom = ::RegisterClassExW(&window_class);
   return atom != 0 || ::GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
+}
+
+bool RegisterPreeditUnderlineWindowClass() {
+  WNDCLASSW info{};
+  info.lpfnWndProc = ::DefWindowProcW;
+  info.hInstance = ::GetModuleHandleW(nullptr);
+  info.lpszClassName = kPreeditUnderlineWindowClass;
+  return ::RegisterClassW(&info) ||
+         ::GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
 }
 
 int ScaleLogicalPixel(int value, uint32_t dpi) {
@@ -836,8 +850,333 @@ void ApplyRoundedRectAlphaAndBorder(uint32_t* pixels, int width, int height,
   }
 }
 
+bool ConfigureRendererMicaBackdrop(HWND hwnd, std::optional<bool> dark) {
+  if (!::IsWindow(hwnd)) {
+    return false;
+  }
+  const LONG_PTR style = ::GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+  auto reset = [&] {
+    const DWM_SYSTEMBACKDROP_TYPE none = DWMSBT_NONE;
+    const BOOL opaque = FALSE;
+    const MARGINS margins{};
+    ::DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &none,
+                             sizeof(none));
+    ::DwmSetWindowAttribute(hwnd, DWMWA_REDIRECTIONBITMAP_ALPHA, &opaque,
+                             sizeof(opaque));
+    ::DwmExtendFrameIntoClientArea(hwnd, &margins);
+    ::SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED);
+  };
+
+  HIGHCONTRASTW contrast{};
+  contrast.cbSize = sizeof(contrast);
+  const bool high_contrast =
+      ::SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast,
+                              0) &&
+      (contrast.dwFlags & HCF_HIGHCONTRASTON);
+  DWORD transparency = 1;
+  DWORD size = sizeof(transparency);
+  if (::RegGetValueW(
+          HKEY_CURRENT_USER,
+          L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+          L"EnableTransparency", RRF_RT_REG_DWORD, nullptr, &transparency,
+          &size) != ERROR_SUCCESS) {
+    transparency = 1;
+  }
+  if (!dark.has_value() || high_contrast || transparency == 0) {
+    if ((style & WS_EX_LAYERED) == 0) {
+      reset();
+    }
+    return false;
+  }
+
+  ::SetLastError(ERROR_SUCCESS);
+  if (::SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style & ~WS_EX_LAYERED) == 0 &&
+      ::GetLastError() != ERROR_SUCCESS) {
+    return false;
+  }
+  const BOOL alpha = TRUE;
+  const BOOL use_dark_material = *dark;
+  const DWM_SYSTEMBACKDROP_TYPE mica = DWMSBT_MAINWINDOW;
+  const MARGINS margins{-1, -1, -1, -1};
+  // Redirection alpha is required for copying a premultiplied bitmap over
+  // Mica (Windows 11 24H2+). Restore the layered fallback on failure.
+  if (FAILED(::DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE,
+                                    &use_dark_material,
+                                    sizeof(use_dark_material))) ||
+      FAILED(::DwmSetWindowAttribute(hwnd, DWMWA_REDIRECTIONBITMAP_ALPHA,
+                                    &alpha, sizeof(alpha))) ||
+      FAILED(::DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &mica,
+                                    sizeof(mica))) ||
+      FAILED(::DwmExtendFrameIntoClientArea(hwnd, &margins))) {
+    reset();
+    return false;
+  }
+  // The candidate window clips the material to its DPI-scaled outline.
+  const DWM_WINDOW_CORNER_PREFERENCE corner = DWMWCP_DONOTROUND;
+  ::DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner,
+                           sizeof(corner));
+  return true;
+}
+
+void ApplyRendererBackdropTint(uint32_t* pixels, int width, int height,
+                               COLORREF canvas_color) {
+  if (pixels == nullptr || width <= 0 || height <= 0) {
+    return;
+  }
+  const uint32_t r = GetRValue(canvas_color), g = GetGValue(canvas_color),
+                 b = GetBValue(canvas_color);
+  // For each channel, observed = foreground + matte * (1 - alpha), with
+  // premultiplied foreground in [0, alpha]. Take the least coverage that can
+  // produce the observed RGB, with a small floor to retain the palette tint.
+  // This includes antialiased glyphs; treating every non-matte pixel as opaque
+  // leaves light (or dark) fringes around the text.
+  constexpr uint32_t kCanvasAlpha = 28;  // Let more of the Mica show through.
+  auto required_alpha = [](uint32_t observed, uint32_t matte) -> uint32_t {
+    if (observed == matte) {
+      return 0;
+    }
+    const uint32_t difference = observed < matte ? matte - observed
+                                                 : observed - matte;
+    const uint32_t headroom = observed < matte ? matte : 255 - matte;
+    return (255 * difference + headroom - 1) / headroom;
+  };
+  for (size_t i = 0, count = static_cast<size_t>(width) * height; i < count;
+       ++i) {
+    const uint32_t pixel = pixels[i];
+    if (pixel >> 24 != 255) {
+      continue;
+    }
+    const uint32_t red = (pixel >> 16) & 255, green = (pixel >> 8) & 255,
+                   blue = pixel & 255;
+    const uint32_t alpha =
+        std::max({kCanvasAlpha, required_alpha(red, r),
+                  required_alpha(green, g), required_alpha(blue, b)});
+    auto unmatte = [alpha](uint32_t observed, uint32_t matte) {
+      return observed - (matte * (255 - alpha) + 127) / 255;
+    };
+    pixels[i] = (alpha << 24) | (unmatte(red, r) << 16) |
+                (unmatte(green, g) << 8) | unmatte(blue, b);
+  }
+}
+
 std::unique_ptr<WindowPositionEmulator> WindowPositionEmulator::Create() {
   return std::make_unique<WindowPositionEmulatorImpl>();
+}
+
+RECT GetPreeditUnderlineStroke(RECT bounds, bool bold, bool vertical,
+                               uint32_t dpi) {
+  // 0.5 or 2.5 DIPs; round to at least one physical pixel.
+  const int half_dips = bold ? 5 : 1;
+  const LONG thickness =
+      std::max(1, ::MulDiv(half_dips, dpi, 2 * kDefaultDpi));
+  if (vertical) {
+    bounds.left = std::max(bounds.left, bounds.right - thickness);
+  } else {
+    bounds.top = std::max(bounds.top, bounds.bottom - thickness);
+  }
+  return bounds;
+}
+
+PreeditUnderlineThickness GetPreeditUnderlineThickness(uint32_t level,
+                                                       uint32_t dpi) {
+  level = config::ResolveSumiUnderlineLevel(level, /*legacy_bold=*/false);
+  // Ten steps from 0.5 to 2.5 DIP. Keep subpixel coverage so adjacent
+  // levels don't collapse to the same integer thickness at lower DPIs.
+  constexpr uint32_t kDenominator = 18 * kDefaultDpi;
+  const uint64_t numerator = (9 + 4 * (level - 1)) * uint64_t{dpi};
+  const LONG full = static_cast<LONG>(numerator / kDenominator);
+  const auto edge = static_cast<uint8_t>(
+      ((numerator % kDenominator) * 255 + kDenominator / 2) / kDenominator);
+  return {full, edge};
+}
+
+PreeditUnderlineWindow::~PreeditUnderlineWindow() { Destroy(); }
+
+void PreeditUnderlineWindow::Hide() {
+  if (hwnd_) {
+    ::ShowWindow(hwnd_, SW_HIDE);
+  }
+}
+
+void PreeditUnderlineWindow::HideAsync() {
+  if (hwnd_) {
+    ::ShowWindowAsync(hwnd_, SW_HIDE);
+  }
+}
+
+void PreeditUnderlineWindow::Destroy() {
+  if (hwnd_) {
+    ::DestroyWindow(hwnd_);
+    hwnd_ = nullptr;
+  }
+}
+
+void PreeditUnderlineWindow::Update(const commands::RendererCommand& command,
+                                   const LayoutManager& layout) {
+  if (!command.visible() || command.preedit_underlines().empty() ||
+      !Present(command, layout)) {
+    Hide();
+  }
+}
+
+bool PreeditUnderlineWindow::Present(const commands::RendererCommand& command,
+                                    const LayoutManager& layout) {
+  const ScopedThreadDpiContext dpi_context(
+      DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+  if (!dpi_context.valid() || command.preedit_underlines_size() > 64) {
+    return false;
+  }
+  const auto& app = command.application_info();
+  const HWND target = WinUtil::DecodeWindowHandle(app.target_window_handle());
+  DWORD pid = 0;
+  const HWND root = ::GetAncestor(target, GA_ROOT);
+  if (!root || !::IsWindowVisible(target) ||
+      ::GetAncestor(::GetForegroundWindow(), GA_ROOT) != root ||
+      !::GetWindowThreadProcessId(target, &pid) || pid != app.process_id()) {
+    return false;
+  }
+
+  RECT window_rect{};
+  if (!::GetWindowRect(target, &window_rect)) {
+    return false;
+  }
+  const bool vertical = app.composition_target().vertical_writing();
+  uint32_t dpi = kDefaultDpi;
+  struct Stroke {
+    RECT bounds;
+    LONG mark;
+    LONG gap;
+    LONG edge;
+    uint8_t alpha;
+  };
+  std::vector<Stroke> strokes;
+  RECT box{};
+  for (const auto& underline : command.preedit_underlines()) {
+    const auto& rect = underline.bounds();
+    const RECT logical{rect.left(), rect.top(), rect.right(), rect.bottom()};
+    RECT physical{}, clipped{};
+    layout.GetRectInPhysicalCoords(target, logical, &physical);
+    if (!::IntersectRect(&clipped, &physical, &window_rect)) {
+      continue;
+    }
+    if (strokes.empty()) {
+      dpi = GetDpiForPoint(clipped.left, clipped.top);
+    }
+    const bool converted = underline.converted() || underline.focused();
+    const bool bold = underline.has_bold()
+                          ? underline.bold()
+                          : converted && !command.thin_converted_underlines();
+    RECT stroke = GetPreeditUnderlineStroke(physical, bold, vertical, dpi);
+    uint8_t alpha = 255;
+    if (config::IsSumiUnderlineLevelValid(underline.level())) {
+      const auto thickness = GetPreeditUnderlineThickness(underline.level(), dpi);
+      const LONG available = vertical ? physical.right - physical.left
+                                      : physical.bottom - physical.top;
+      const LONG extent = thickness.opaque_pixels + (thickness.edge_alpha != 0);
+      const LONG pixels = std::clamp(extent, 1L, available);
+      if (vertical) {
+        stroke.left = stroke.right - pixels;
+      } else {
+        stroke.top = stroke.bottom - pixels;
+      }
+      if (thickness.edge_alpha != 0 && extent <= available) {
+        alpha = thickness.edge_alpha;
+      }
+    }
+    const LONG edge = vertical ? stroke.left : stroke.top;
+    if (::IntersectRect(&clipped, &stroke, &window_rect)) {
+      const bool dotted = underline.has_dotted() ? underline.dotted()
+                                                 : !converted;
+      const LONG dot = std::max(1, ScaleLogicalPixel(1, dpi));
+      if (underline.dashed()) {
+        strokes.push_back({clipped, std::max(1, ScaleLogicalPixel(4, dpi)),
+                           std::max(1, ScaleLogicalPixel(2, dpi)), edge, alpha});
+      } else {
+        strokes.push_back({clipped, dotted ? dot : 0, dotted ? dot : 0, edge, alpha});
+      }
+      ::UnionRect(&box, &box, &clipped);
+    }
+  }
+  const int width = box.right - box.left;
+  const int height = box.bottom - box.top;
+  // Guard against unreasonable/invalid rectangle reports from the host.
+  if (strokes.empty() || width <= 0 || height <= 0 ||
+      static_cast<int64_t>(width) * height > 4 * 1024 * 1024) {
+    return false;
+  }
+  if (!hwnd_) {
+    if (!RegisterPreeditUnderlineWindowClass()) {
+      return false;
+    }
+    hwnd_ = ::CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED |
+            WS_EX_TRANSPARENT,
+        kPreeditUnderlineWindowClass, L"", WS_POPUP | WS_DISABLED, box.left,
+        box.top, width, height, owner_, nullptr, ::GetModuleHandleW(nullptr),
+        nullptr);
+    if (!hwnd_) {
+      return false;
+    }
+  }
+  HDC screen = ::GetDC(nullptr);
+  uint32_t* pixels = nullptr;
+  const HBITMAP bitmap =
+      CreateRendererLayeredWindowBitmap(screen, width, height, &pixels);
+  if (screen) {
+    ::ReleaseDC(nullptr, screen);
+  }
+  if (!bitmap) {
+    return false;
+  }
+
+  HIGHCONTRASTW contrast{};
+  contrast.cbSize = sizeof(contrast);
+  const COLORREF color =
+      ::SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast,
+                              0) &&
+              (contrast.dwFlags & HCF_HIGHCONTRASTON)
+          ? ::GetSysColor(COLOR_WINDOWTEXT)
+          : RGB(0x28, 0x78, 0xd4);
+  const auto pixel_with_coverage = [color](uint32_t alpha) {
+    const auto channel = [alpha](uint32_t value) {
+      return (value * alpha + 127) / 255;
+    };
+    return (alpha << 24) | (channel(GetRValue(color)) << 16) |
+           (channel(GetGValue(color)) << 8) | channel(GetBValue(color));
+  };
+  const uint32_t pixel = pixel_with_coverage(255);
+  std::fill_n(pixels, static_cast<size_t>(width) * height, 0u);
+  for (const auto& [stroke, mark, gap, edge, alpha] : strokes) {
+    const uint32_t edge_pixel = pixel_with_coverage(alpha);
+    const LONG period = mark + gap;
+    for (LONG row = stroke.top; row < stroke.bottom; ++row) {
+      if (period != 0 && vertical && (row - stroke.top) % period >= mark) {
+        continue;
+      }
+      uint32_t* start =
+          pixels + (row - box.top) * width + stroke.left - box.left;
+      const LONG length = stroke.right - stroke.left;
+      const uint32_t row_pixel = !vertical && row == edge ? edge_pixel : pixel;
+      if (period != 0 && !vertical) {
+        for (LONG x = 0; x < length; x += period) {
+          std::fill_n(start + x, std::min(mark, length - x), row_pixel);
+        }
+      } else {
+        std::fill_n(start, length, row_pixel);
+        if (vertical && stroke.left == edge) {
+          *start = edge_pixel;
+        }
+      }
+    }
+  }
+  const bool presented =
+      ::SetWindowPos(hwnd_, nullptr, box.left, box.top, 0, 0,
+                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) &&
+      PresentRendererLayeredWindowBitmap(hwnd_, bitmap, width, height, 255);
+  ::DeleteObject(bitmap);
+  return presented &&
+         ::SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0,
+                        SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
 
 void CandidateWindowLayout::Clear() {

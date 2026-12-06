@@ -1,29 +1,23 @@
 # Sumi
 
-**macOS標準の日本語入力に近い操作感を目指す、Windows向け日本語IME。**
+Sumi は、macOS 標準の日本語入力に近い操作感を目指す Windows 11 向け日本語 IME です。入力中に変換するライブ変換、候補表示、WinUI 3 の設定画面、ユーザー辞書を備えています。かな漢字変換は端末内で行います。
 
-Sumiは [Mozkey](https://github.com/koyasi777/mozkey) を基盤とする独立開発プロジェクトです。Mozkeyの上流は [Mozc](https://github.com/google/mozc) です。Apple・Google・Mozkeyの公式製品ではありません。
+[Mozkey](https://github.com/koyasi777/mozkey)（上流は [Mozc](https://github.com/google/mozc)）を基にした独立プロジェクトです。Apple、Google、Mozkey の公式製品ではありません。元の [Mozkey の README](README-MOZKEY.md) は、Sumi のダウンロード案内ではありません。
 
-**現在は設計段階です。** Sumiとしての実装・ビルド・配布はまだ行っていません。
+## ダウンロードとビルド
 
-## 開発方針
+Windows 11 の ARM64 と x64 が対象です。[Sumi の GitHub Releases](https://github.com/O-kagami/sumi/releases) では、まだ Windows インストーラーを公開していません。
 
-- macOS標準日本語入力を参照し、ライブ変換・キー操作・候補表示・文節編集・確定／取消を実機比較で再現。
-- 通常入力中は余計な候補や補助UIを出さない基準プロファイル。候補表示はMacの挙動に合わせる。
-- 初版からWinUI 3の設定アプリ（C++/WinRTを第一候補）を採用し、辞書・キー設定まで完結。
-- MozkeyのC++変換エンジンとTSF接続を活用。Windows 11 ARM64/x64、軽量動作を重視し、Rustは同条件で計測して効果がある部品に採用。
-- Microsoft Store掲載を目標に署名・インストール・ライセンスを検証。
+[Windows ビルド手順](docs/windows-live-ime/build-sumi.md)で、ARM64 の開発用 MSI と、ARM64・x64 の MSIX／Bundle を作成できます。Sumi 専用の x64 MSI は未実装です。MSIX からシステム全体の IME として利用するための登録・更新・削除は、配布向けには未検証です。試作パッケージは専用テスト環境で検証してください。
 
-## 開発資料
+## Code signing policy
 
-[設計資料の目次](docs/windows-live-ime/README.md) · [実装方針](docs/windows-live-ime/implementation-plan.md) · [Mac入力互換仕様](docs/windows-live-ime/macos-input-compatibility.md) · [WinUI 3](docs/windows-live-ime/winui3-settings.md) · [省メモリ・Rust](docs/windows-live-ime/performance-and-rust.md) · [ロードマップ](docs/windows-live-ime/roadmap.md) · [ライセンス方針](docs/windows-live-ime/licensing.md)
+[Code signing policy](CODE_SIGNING.md) · [プライバシーポリシー](PRIVACY.md)
 
-## ライセンス・公開範囲
+SignPath Foundation による署名はまだ承認されていません。一般配布版・Microsoft Store 版の提供を示すものではありません。
 
-このリポジトリはMozkeyの正式なPublic Forkです。上流由来コード・データは元の[LICENSE](LICENSE)および[第三者通知](THIRD_PARTY_NOTICES.md)に従います。これらの権利は変更しません。
+## ライセンス
 
-Sumiの独自実装は原則として独立したPrivateリポジトリで管理し、可能な範囲で独自ライセンスとします（Private開発先は未作成）。[Sumi独自部分の権利表示](LICENSE-SUMI.md)は既存のOSSライセンスやGitHub利用規約を上書きしません。このPublic Forkに秘密のコードをコミットしないでください。
+公開ソースに含まれる Sumi 独自の変更とオリジナル素材は [BSD-3-Clause](LICENSE-SUMI.md) です。[上流 LICENSE](LICENSE)、ファイルごとの著作権表示、[第三者通知](THIRD_PARTY_NOTICES.md)を維持します。辞書など他の条件が適用される素材については[ライセンスと配布方針](docs/windows-live-ime/licensing.md)を参照してください。
 
-## 上流資料
-
-移行前のMozkeyのREADMEは [README-MOZKEY.md](README-MOZKEY.md) に内容を変更せず保存しています。そこに記載される機能・インストーラー・リリースは上流Mozkeyのものであり、Sumiのリリースではありません。
+初期の設計資料にある閉鎖型のライセンス方針は当時の計画です。公開ソースの現行方針は上記のライセンス文書を参照してください。

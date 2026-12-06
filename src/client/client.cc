@@ -512,23 +512,52 @@ bool Client::IsDirectModeCommand(const commands::KeyEvent &key) const {
   return KeyInfoUtil::ContainsKey(direct_mode_keys_, key);
 }
 
-bool Client::GetConfig(config::Config *config) {
+bool Client::GetConfigResponse(commands::Output &output) {
   commands::Input input;
   InitInput(&input);
   input.set_type(commands::Input::GET_CONFIG);
+  return Call(input, &output) &&
+         output.error_code() == commands::Output::SESSION_SUCCESS &&
+         output.has_config();
+}
 
+bool Client::GetConfig(config::Config *config) {
   commands::Output output;
-  if (!Call(input, &output)) {
+  if (!GetConfigResponse(output)) {
     return false;
   }
-
-  if (!output.has_config()) {
-    return false;
-  }
-
-  config->Clear();
   *config = output.config();
   return true;
+}
+
+bool Client::GetConfigSnapshot(config::Config &config, uint64_t &revision) {
+  commands::Output output;
+  if (!GetConfigResponse(output) || output.config_revision() == 0) {
+    return false;
+  }
+  config = output.config();
+  revision = output.config_revision();
+  return true;
+}
+
+config::ConfigPatch::Status Client::PatchConfig(
+    const config::ConfigPatch &patch, config::Config &config,
+    uint64_t &revision) {
+  commands::Input input;
+  InitInput(&input);
+  input.set_type(commands::Input::PATCH_CONFIG);
+  *input.mutable_config_patch() = patch;
+
+  commands::Output output;
+  if (!Call(input, &output) ||
+      output.error_code() != commands::Output::SESSION_SUCCESS ||
+      !output.has_config() || output.config_revision() == 0 ||
+      output.config_patch_status() == config::ConfigPatch::UNAVAILABLE) {
+    return config::ConfigPatch::UNAVAILABLE;
+  }
+  config = output.config();
+  revision = output.config_revision();
+  return output.config_patch_status();
 }
 
 bool Client::SetConfig(const config::Config &config) {
@@ -538,11 +567,13 @@ bool Client::SetConfig(const config::Config &config) {
   *input.mutable_config() = config;
 
   commands::Output output;
-  if (!Call(input, &output)) {
+  if (!Call(input, &output) ||
+      output.error_code() != commands::Output::SESSION_SUCCESS) {
     return false;
   }
 
-  direct_mode_keys_ = KeyInfoUtil::ExtractSortedDirectModeKeys(config);
+  direct_mode_keys_ = KeyInfoUtil::ExtractSortedDirectModeKeys(
+      output.has_config() ? output.config() : config);
   return true;
 }
 
@@ -869,6 +900,11 @@ bool Client::LaunchToolWithProtoBuf(const commands::Output &output) {
 
 bool Client::LaunchTool(absl::string_view mode,
                         const absl::string_view extra_arg) {
+#if defined(SUMI_IME_PREVIEW)
+  if (mode != "config_dialog") {
+    return false;
+  }
+#endif
   // Don't execute any child process if the parent process is not
   // in proper runlevel.
   if (!IsValidRunLevel()) {

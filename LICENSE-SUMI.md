@@ -1,21 +1,40 @@
-# Sumi 独自部分の権利表示 / Sumi-specific rights notice
+# BSD 3-Clause License for Sumi contributions
 
-2026-11-25
+This license applies to the copyrightable changes and original artwork made by
+Sumi contributors and published in the [Sumi source repository](https://github.com/O-kagami/sumi),
+including their changes to inherited files, to the extent those contributors
+hold the rights. The upstream [LICENSE](LICENSE), file-level copyright and
+license notices, and [third-party terms](THIRD_PARTY_NOTICES.md) remain in force.
+This license does not grant rights in unpublished materials or third-party
+trademarks, nor does it withdraw any previously granted permission.
 
-Sumi is a derivative project based on Mozkey and Mozc. **This notice does not replace, amend, or revoke the upstream or third-party licenses.** The original [LICENSE](LICENSE), file-level notices, and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) remain in force for the materials they cover.
+```
+Copyright (c) 2026, Sumi contributors
+All rights reserved.
 
-## Sumi-owned original additions
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
 
-All rights reserved, **only to the extent that copyright or other applicable rights subsist and are actually held by the relevant Sumi rights holder**. No additional general-purpose license is offered under this notice for Sumi's independently authored proprietary additions that are explicitly designated as such and kept in the private development repository. Permission for those additions must be obtained from the respective rights holder, unless already granted by applicable law or an applicable agreement.
+1. Redistributions of source code must retain the above copyright notice,
+   this list of conditions and the following disclaimer.
 
-The Sumi-authored portions of the new project README, AGENTS.md and docs/windows-live-ime/ are publicly shared planning materials; this notice reserves any rights that may lawfully be reserved in their original expression. It does not restrict permissions already granted under existing licenses or GitHub's Terms of Service (including public viewing and forking and the repository-license contribution terms). It does not claim exclusive rights to uncopyrightable ideas, facts, or third-party materials. **Do not rely on a rights notice to keep any material posted to this public repository confidential.**
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
 
-Any code, assets, models, dictionaries and documentation inherited from Mozkey/Mozc or another project remain subject to their respective licenses and notices, including when incorporated into modified or binary distributions. No restriction in this notice overrides those rights, including rights to modification, redistribution, access to source, replacement or relinking where applicable. Previously granted permissions are unaffected.
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
 
-No end-user software license or commercial release terms have been finalized. Before distribution, review the exact released components, rights ownership, required notices and terms; do not distribute materials whose rights have not been cleared.
-
-## 日本語の方針
-
-上流のライセンスおよび既存の許諾を維持し、Sumiが実際に権利を保有する独自実装のみ、明示した範囲で独自ライセンス・非公開開発を原則とする。Public Fork上の資料・コードは閲覧やGitHub上のForkが可能で、投稿にはGitHubの規約が適用される。この権利表示により公開内容が機密情報になることはない。
-
-具体的な管理・出荷条件は [ライセンス・非公開開発方針](docs/windows-live-ime/licensing.md) を参照。
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+```

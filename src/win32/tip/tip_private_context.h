@@ -33,6 +33,8 @@
 #include <windows.h>
 
 #include <memory>
+#include <utility>
+#include <vector>
 
 #include "client/client_interface.h"
 #include "composer/key_event_util.h"
@@ -67,6 +69,12 @@ class TipPrivateContext {
 
   const commands::Output& last_output() const;
   commands::Output* mutable_last_output();
+#if defined(SUMI_IME_PREVIEW)
+  // UTF-16 runs whose native underline was suppressed for renderer drawing.
+  std::vector<std::pair<LONG, LONG>>& sumi_overlay_underline_ranges() {
+    return sumi_overlay_underline_ranges_;
+  }
+#endif
   TipZenzContextRequestState* mutable_zenz_context_request_state();
   const VirtualKey& last_down_key() const;
   VirtualKey* mutable_last_down_key();
@@ -79,6 +87,7 @@ class TipPrivateContext {
 
   const InputBehavior& input_behavior() const;
   InputBehavior* mutable_input_behavior();
+  bool IsModeIndicatorEnabled() const;
 
   WritingDirection composition_writing_direction() const;
   void SetCompositionWritingDirection(WritingDirection direction);
@@ -98,6 +107,9 @@ class TipPrivateContext {
  private:
   class InternalState;
   std::unique_ptr<InternalState> state_;
+#if defined(SUMI_IME_PREVIEW)
+  std::vector<std::pair<LONG, LONG>> sumi_overlay_underline_ranges_;
+#endif
 };
 
 }  // namespace tsf

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Example for the ARM64 MSI trial layout. Not a signing request or an active policy. -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file-set product-name="Sumi" product-version="${version}">
+      <include path="SumiSettings.exe" />
+      <include path="sumi_ime_registration.exe" />
+      <include path="sumi_renderer.exe" />
+      <include path="sumi_server.exe" />
+      <include path="sumi_settings_backend.dll" />
+      <include path="sumi_tip64arm.dll" />
+      <for-each>
+        <authenticode-sign />
+      </for-each>
+    </pe-file-set>
+  </zip-file>
+</artifact-configuration>

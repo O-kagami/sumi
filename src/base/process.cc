@@ -238,8 +238,12 @@ bool Process::SpawnProcess(absl::string_view path, absl::string_view arg,
 
 bool Process::SpawnMozcProcess(absl::string_view filename,
                                absl::string_view arg, size_t* pid) {
-  return Process::SpawnProcess(
-      FileUtil::JoinPath(SystemUtil::GetServerDirectory(), filename), arg, pid);
+  const std::string directory = SystemUtil::GetServerDirectory();
+  if (directory.empty()) {
+    return false;
+  }
+  return Process::SpawnProcess(FileUtil::JoinPath(directory, filename), arg,
+                               pid);
 }
 
 bool Process::WaitProcess(size_t pid, int timeout) {

@@ -512,6 +512,7 @@ mozc_cc_library(
         "//engine:__pkg__",
         "//gui:__subpackages__",
         "//rewriter:__pkg__",
+        "//win32/sumi_settings:__pkg__",
     ],
     deps = [
         "//base:bits",

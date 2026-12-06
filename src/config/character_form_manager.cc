@@ -42,6 +42,7 @@
 #include "absl/container/flat_hash_map.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
+#include "absl/strings/ascii.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
@@ -68,6 +69,26 @@ constexpr uint32_t kSeedValue = 0x7fe1fed1;  // random seed value for storage
 constexpr char kFileName[] = "user://cform.db";
 
 class NumberStyleManager;
+
+// Covers standard full-width ASCII punctuation as well as Mozc's own
+// keyboard-symbol forms (e.g. minus and typographic quotes). Japanese
+// punctuation, spaces and letters are deliberately not part of this option.
+std::optional<char> HalfWidthSymbol(char32_t codepoint,
+                                    absl::string_view symbol) {
+  if (codepoint >= U'！' && codepoint <= U'～') {
+    codepoint -= U'！' - U'!';
+  }
+  if (codepoint < 0x80) {
+    const auto ascii = static_cast<unsigned char>(codepoint);
+    return absl::ascii_ispunct(ascii) ? std::optional<char>(ascii)
+                                     : std::nullopt;
+  }
+  const std::string ascii = japanese::FullWidthAsciiToHalfWidthAscii(symbol);
+  return ascii.size() == 1 &&
+                 absl::ascii_ispunct(static_cast<unsigned char>(ascii[0]))
+             ? std::optional<char>(ascii[0])
+             : std::nullopt;
+}
 
 // Keep the existing on-disk cform.db representation while synchronizing
 // the two numeric preferences in memory, as in upstream c4b2aef7.
@@ -132,7 +153,16 @@ class CharacterFormManagerImpl {
     require_consistent_conversion_ = val;
   }
 
+  void SetHalfWidthOverrides(bool digits, bool symbols) {
+    half_width_digits_ = digits;
+    half_width_symbols_ = symbols;
+  }
+  bool half_width_digits() const { return half_width_digits_; }
+  Config::CharacterForm GetLegacyCharacterForm(char16_t normalized) const;
+
  private:
+  bool OverridesCharacterForm(absl::string_view str,
+                              char16_t normalized) const;
   Config::CharacterForm GetCharacterFormFromStorage(char16_t ucs2) const;
 
   void SaveCharacterFormToStorage(char16_t ucs2, Config::CharacterForm);
@@ -164,6 +194,8 @@ class CharacterFormManagerImpl {
   // character form conversion requires that output has consistent forms.
   // i.e. output should consists by half-width only or full-width only.
   bool require_consistent_conversion_;
+  bool half_width_digits_ = false;
+  bool half_width_symbols_ = false;
 };
 
 // TODO(hidehiko): Get rid of inheritance.
@@ -409,10 +441,19 @@ std::string ConvertToAlternative(std::string input, Util::FormType form,
 Config::CharacterForm CharacterFormManagerImpl::GetCharacterForm(
     const absl::string_view str) const {
   const char16_t ucs2 = GetNormalizedCharacter(str);
-  if (ucs2 == 0x0000) {
-    return Config::NO_CONVERSION;
-  }
+  return OverridesCharacterForm(str, ucs2) ? Config::HALF_WIDTH
+                                           : GetLegacyCharacterForm(ucs2);
+}
 
+bool CharacterFormManagerImpl::OverridesCharacterForm(
+    absl::string_view str, char16_t normalized) const {
+  return (half_width_digits_ && normalized == u'0') ||
+         (half_width_symbols_ && normalized != 0 &&
+          HalfWidthSymbol(Utf8AsChars32(str).front(), str).has_value());
+}
+
+Config::CharacterForm CharacterFormManagerImpl::GetLegacyCharacterForm(
+    char16_t ucs2) const {
   const auto it = conversion_table_.find(ucs2);
   if (it == conversion_table_.end()) {
     return Config::NO_CONVERSION;
@@ -486,7 +527,7 @@ void CharacterFormManagerImpl::GuessAndSetCharacterForm(
 void CharacterFormManagerImpl::SetCharacterForm(const absl::string_view str,
                                                 Config::CharacterForm form) {
   const char16_t ucs2 = GetNormalizedCharacter(str);
-  if (ucs2 == 0x0000) {
+  if (ucs2 == 0x0000 || OverridesCharacterForm(str, ucs2)) {
     return;
   }
 
@@ -576,15 +617,25 @@ bool CharacterFormManagerImpl::TryConvertStringWithPreference(
   Config::CharacterForm prev_form = Config::NO_CONVERSION;
   Util::ScriptType prev_type = Util::UNKNOWN_SCRIPT;
   bool ret = true;
+  bool has_width_override = false;
 
   std::string buf;
   for (size_t i = 0; i < tokens.size(); ++i) {
     const auto& token = tokens[i];
     const Util::ScriptType type = token.type;
 
+    const auto symbol = half_width_symbols_ && type == Util::UNKNOWN_SCRIPT
+                            ? HalfWidthSymbol(token.cp, token.view)
+                            : std::nullopt;
+    const bool forced =
+        symbol.has_value() || (half_width_digits_ && type == Util::NUMBER);
+    has_width_override |= forced;
+
     // Cache previous ScriptType to reduce to call GetCharacterForm()
     Config::CharacterForm form = prev_form;
-    if (type == Util::NUMBER) {
+    if (forced) {
+      form = Config::HALF_WIDTH;
+    } else if (type == Util::NUMBER) {
       if (prev_type != Util::NUMBER) {
         form = GetCharacterForm("0");
       }
@@ -599,7 +650,7 @@ bool CharacterFormManagerImpl::TryConvertStringWithPreference(
     }
 
     // Cache previous Form to reduce to call ConvertWidth
-    if (i > 0 && prev_form != form) {
+    if (!buf.empty() && (prev_form != form || symbol.has_value())) {
       *output += CharacterFormManager::ConvertWidth(std::move(buf), prev_form);
       buf.clear();
     }
@@ -617,7 +668,11 @@ bool CharacterFormManagerImpl::TryConvertStringWithPreference(
         ret = false;
       }
     }
-    absl::StrAppend(&buf, token.view);
+    if (symbol.has_value()) {
+      output->push_back(*symbol);
+    } else {
+      absl::StrAppend(&buf, token.view);
+    }
     prev_type = type;
     prev_form = form;
   }
@@ -626,7 +681,9 @@ bool CharacterFormManagerImpl::TryConvertStringWithPreference(
     *output += CharacterFormManager::ConvertWidth(std::move(buf), prev_form);
   }
 
-  return ret;
+  // A mixed-width candidate is intentional if an explicit preference
+  // applies, e.g. "12＋34" when only the number switch is on.
+  return ret || has_width_override;
 }
 
 void CharacterFormManagerImpl::ConvertStringAlternative(
@@ -693,6 +750,7 @@ bool CharacterFormManagerImpl::ConvertStringWithAlternative(
 void CharacterFormManagerImpl::Clear() {
   conversion_table_.clear();
   group_table_.clear();
+  SetHalfWidthOverrides(false, false);
 }
 
 void CharacterFormManagerImpl::AddRule(const absl::string_view key,
@@ -801,6 +859,10 @@ void CharacterFormManager::ReloadConfig(const Config& config) {
   } else {
     SetDefaultRule();
   }
+  const bool digits = config.sumi_half_width_digits();
+  const bool symbols = config.sumi_half_width_symbols();
+  data_->GetPreeditManager()->SetHalfWidthOverrides(digits, symbols);
+  data_->GetConversionManager()->SetHalfWidthOverrides(digits, symbols);
 }
 
 std::string CharacterFormManager::ConvertWidth(std::string input,
@@ -849,6 +911,10 @@ Config::CharacterForm CharacterFormManager::GetConversionCharacterForm(
   return data_->GetConversionManager()->GetCharacterForm(input);
 }
 
+bool CharacterFormManager::HasHalfWidthDigitOverride() const {
+  return data_->GetPreeditManager()->half_width_digits();
+}
+
 void CharacterFormManager::ClearHistory() {
   // no need to call, as storage is shared
   // GetPreeditManager()->ClearHistory();
@@ -878,13 +944,25 @@ void CharacterFormManager::GuessAndSetCharacterForm(
 
 void CharacterFormManager::SetLastNumberStyle(
     const NumberFormStyle& form_style) {
+  auto* conversion = data_->GetConversionManager();
+  if (conversion->half_width_digits()) {
+    // Keep learning the style (e.g. digit grouping), but do not learn the
+    // forced width. Turning the switch off restores the underlying rule.
+    const auto width =
+        conversion->GetLegacyCharacterForm(u'0') == Config::HALF_WIDTH
+            ? Config::HALF_WIDTH
+            : Config::FULL_WIDTH;
+    data_->GetNumberStyleManager()->SetNumberStyle(
+        {width, AdaptNumberStyleToForm(form_style.style, width)});
+    return;
+  }
   // A numeric style commit also establishes the conversion width of '0'.
   // The inner update may reconcile the *previous* style; the explicit newly
   // committed style must be written last.  Conversion rules set to a fixed
   // width are still respected by CharacterFormManagerImpl::SetCharacterForm.
   if (form_style.form == Config::HALF_WIDTH ||
       form_style.form == Config::FULL_WIDTH) {
-    data_->GetConversionManager()->SetCharacterForm("0", form_style.form);
+    conversion->SetCharacterForm("0", form_style.form);
   }
   data_->GetNumberStyleManager()->SetNumberStyle(form_style);
 }

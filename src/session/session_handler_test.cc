@@ -47,8 +47,11 @@
 #include "absl/time/time.h"
 #include "base/clock.h"
 #include "base/clock_mock.h"
+#include "base/config_file_stream.h"
+#include "base/file_util.h"
 #include "base/port.h"
 #include "config/config_handler.h"
+#include "config/sumi_input_modes.h"
 #include "data_manager/data_manager.h"
 #include "data_manager/testing/mock_data_manager.h"
 #include "engine/engine.h"
@@ -541,6 +544,89 @@ TEST_F(SessionHandlerTest, ConfigTest) {
   }
 }
 
+TEST_F(SessionHandlerTest, SetConfigReportsStorageFailure) {
+  SessionHandler handler(CreateMockDataEngine());
+  const auto previous_config = config::ConfigHandler::GetSharedConfig();
+  const std::string blocked_write =
+      ConfigFileStream::GetFileName(
+          config::ConfigHandler::GetConfigFileNameForTesting()) +
+      ".tmp";
+  ASSERT_OK(FileUtil::CreateDirectory(blocked_write));
+
+  commands::Command command;
+  command.mutable_input()->set_type(commands::Input::SET_CONFIG);
+  config::Config* requested = command.mutable_input()->mutable_config();
+  *requested = *previous_config;
+  requested->set_use_live_conversion(!previous_config->use_live_conversion());
+
+  // EvalCommand returns the server availability; the response carries the
+  // command failure, without echoing an unsaved config as if it were active.
+  EXPECT_TRUE(handler.EvalCommand(&command));
+  EXPECT_EQ(command.output().error_code(), commands::Output::SESSION_FAILURE);
+  EXPECT_FALSE(command.output().has_config());
+  EXPECT_EQ(config::ConfigHandler::GetSharedConfig(), previous_config);
+
+  ASSERT_OK(FileUtil::RemoveDirectory(blocked_write));
+  command.clear_output();
+  EXPECT_TRUE(handler.EvalCommand(&command));
+  EXPECT_EQ(command.output().error_code(), commands::Output::SESSION_SUCCESS);
+  ASSERT_TRUE(command.output().has_config());
+  EXPECT_EQ(command.output().config().use_live_conversion(),
+            requested->use_live_conversion());
+}
+
+TEST_F(SessionHandlerTest, PatchConfigDoesNotAdvanceRevisionOnWriteFailure) {
+  SessionHandler handler(CreateMockDataEngine());
+  uint64_t session_id = 0;
+  ASSERT_TRUE(CreateSession(handler, &session_id));
+  KeyMapManagerAccessorTestPeer peer(handler);
+  const auto* slot = peer.session_map_()->MutableLookup(session_id);
+  ASSERT_NE(slot, nullptr);
+  ASSERT_NE(slot->get(), nullptr);
+  const session::Session* const session = slot->get();
+
+  commands::Command read;
+  read.mutable_input()->set_type(commands::Input::GET_CONFIG);
+  ASSERT_TRUE(handler.EvalCommand(&read));
+  const uint64_t revision = read.output().config_revision();
+  ASSERT_NE(revision, 0);
+
+  commands::Command write;
+  write.mutable_input()->set_type(commands::Input::PATCH_CONFIG);
+  ASSERT_TRUE(handler.EvalCommand(&write));
+  EXPECT_EQ(write.output().config_patch_status(),
+            config::ConfigPatch::INVALID_PATCH);
+
+  auto* patch = write.mutable_input()->mutable_config_patch();
+  patch->set_expected_revision(revision);
+  patch->set_use_live_conversion(!read.output().config().use_live_conversion());
+  const std::string blocked_write =
+      ConfigFileStream::GetFileName(
+          config::ConfigHandler::GetConfigFileNameForTesting()) +
+      ".tmp";
+  ASSERT_OK(FileUtil::CreateDirectory(blocked_write));
+
+  write.clear_output();
+  ASSERT_TRUE(handler.EvalCommand(&write));
+  EXPECT_EQ(write.output().config_patch_status(),
+            config::ConfigPatch::WRITE_FAILED);
+  EXPECT_EQ(write.output().config_revision(), revision);
+  EXPECT_EQ(write.output().config().use_live_conversion(),
+            read.output().config().use_live_conversion());
+  EXPECT_EQ(session->context().GetConfig().use_live_conversion(),
+            read.output().config().use_live_conversion());
+
+  ASSERT_OK(FileUtil::RemoveDirectory(blocked_write));
+  write.clear_output();
+  ASSERT_TRUE(handler.EvalCommand(&write));
+  EXPECT_EQ(write.output().config_patch_status(), config::ConfigPatch::SAVED);
+  EXPECT_NE(write.output().config_revision(), revision);
+  EXPECT_EQ(write.output().config().use_live_conversion(),
+            patch->use_live_conversion());
+  EXPECT_EQ(session->context().GetConfig().use_live_conversion(),
+            patch->use_live_conversion());
+}
+
 TEST_F(SessionHandlerTest, UpdateComposition) {
   config::Config config = config::ConfigHandler::GetCopiedConfig();
   config::ConfigHandler::SetConfig(config);
@@ -574,6 +660,586 @@ TEST_F(SessionHandlerTest, UpdateComposition) {
     EXPECT_EQ(command.output().preedit().segment(0).value(), "かん字");
   }
 }
+
+#if defined(SUMI_IME_PREVIEW)
+TEST_F(SessionHandlerTest, SumiInputWidthEditsApplyToAnExistingSession) {
+  auto data = DataManager::CreateFromFile(oss_request_.file_path(),
+                                          oss_request_.magic_number());
+  ASSERT_OK(data.status());
+  auto engine = Engine::CreateEngine(*std::move(data));
+  ASSERT_OK(engine.status());
+  SessionHandler handler(*std::move(engine));
+
+  commands::Command setup;
+  setup.mutable_input()->set_type(commands::Input::SET_CONFIG);
+  auto* config = setup.mutable_input()->mutable_config();
+  config->set_session_keymap(config::Config::MSIME);
+  config->set_preedit_method(config::Config::ROMAN);
+  config->set_punctuation_method(config::Config::TOUTEN_KUTEN);
+  config->set_use_live_conversion(false);
+  config->set_use_auto_conversion(false);
+  config->set_use_direct_commit(false);
+  config->set_history_learning_level(config::Config::NO_HISTORY);
+  ASSERT_TRUE(handler.EvalCommand(&setup));
+  ASSERT_EQ(setup.output().error_code(), commands::Output::SESSION_SUCCESS);
+
+  uint64_t id = 0;
+  ASSERT_TRUE(CreateSession(handler, &id));
+  const auto eval = [&](commands::Input input) {
+    input.set_id(id);
+    commands::Command command;
+    *command.mutable_input() = std::move(input);
+    EXPECT_TRUE(handler.EvalCommand(&command));
+    EXPECT_EQ(command.output().error_code(), commands::Output::SESSION_SUCCESS);
+    return std::move(*command.mutable_output());
+  };
+  const auto send_key = [&](commands::KeyEvent key) {
+    commands::Input input;
+    input.set_type(commands::Input::SEND_KEY);
+    *input.mutable_key() = key;
+    return eval(std::move(input));
+  };
+  const auto type = [&](absl::string_view text) {
+    commands::Output output;
+    for (const unsigned char ch : text) {
+      commands::KeyEvent key;
+      key.set_key_code(ch);
+      output = send_key(key);
+    }
+    return output;
+  };
+  const auto press = [&](commands::KeyEvent::SpecialKey special) {
+    commands::KeyEvent key;
+    key.set_special_key(special);
+    return send_key(key);
+  };
+  const auto preedit = [](const commands::Output& output) {
+    std::string text;
+    for (const auto& segment : output.preedit().segment()) {
+      text += segment.value();
+    }
+    return text;
+  };
+
+  commands::Input on;
+  on.set_type(commands::Input::SEND_COMMAND);
+  auto* turn_on = on.mutable_command();
+  turn_on->set_type(commands::SessionCommand::TURN_ON_IME);
+  turn_on->set_composition_mode(commands::HIRAGANA);
+  ASSERT_TRUE(eval(std::move(on)).status().activated());
+
+  commands::Input get_config;
+  get_config.set_type(commands::Input::GET_CONFIG);
+  uint64_t revision = eval(get_config).config_revision();
+  ASSERT_NE(revision, 0);
+  const struct {
+    bool digits;
+    bool symbols;
+    absl::string_view expected;
+  } cases[] = {
+      {false, false, "あ、。１２＋３４！"},
+      {true, false, "あ、。12＋34！"},
+      {false, true, "あ、。１２+３４!"},
+      {true, true, "あ、。12+34!"},
+      {false, false, "あ、。１２＋３４！"},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.expected);
+    commands::Input patch_config;
+    patch_config.set_type(commands::Input::PATCH_CONFIG);
+    auto* patch = patch_config.mutable_config_patch();
+    patch->set_expected_revision(revision);
+    auto* width = patch->mutable_sumi_settings_with_input_width();
+    width->set_sumi_half_width_digits(c.digits);
+    width->set_sumi_half_width_symbols(c.symbols);
+    const auto saved = eval(std::move(patch_config));
+    ASSERT_EQ(saved.config_patch_status(), config::ConfigPatch::SAVED);
+    revision = saved.config_revision();
+
+    EXPECT_EQ(preedit(type("a,.12+34!")), c.expected);
+    EXPECT_EQ(press(commands::KeyEvent::ENTER).result().value(), c.expected);
+    if (c.digits) {
+      EXPECT_EQ(preedit(type("3.14")), "3.14");
+      EXPECT_EQ(press(commands::KeyEvent::ENTER).result().value(), "3.14");
+      EXPECT_EQ(preedit(type("123")), "123");
+      const auto conversion = press(commands::KeyEvent::SPACE);
+      EXPECT_EQ(preedit(conversion), "123");
+      EXPECT_EQ(press(commands::KeyEvent::ENTER).result().value(), "123");
+
+      EXPECT_EQ(preedit(type("123")), "123");
+      EXPECT_EQ(preedit(press(commands::KeyEvent::F9)), "１２３");
+      EXPECT_EQ(press(commands::KeyEvent::ENTER).result().value(), "１２３");
+
+      EXPECT_EQ(preedit(type("123")), "123");
+      const auto alternatives = press(commands::KeyEvent::SPACE);
+      const auto& candidates = alternatives.all_candidate_words().candidates();
+      const auto full_width = std::find_if(
+          candidates.begin(), candidates.end(), [](const auto& candidate) {
+            return candidate.value() == "１２３";
+          });
+      ASSERT_NE(full_width, candidates.end());
+      commands::Input submit;
+      submit.set_type(commands::Input::SEND_COMMAND);
+      submit.mutable_command()->set_type(
+          commands::SessionCommand::SUBMIT_CANDIDATE);
+      submit.mutable_command()->set_id(full_width->id());
+      EXPECT_EQ(eval(std::move(submit)).result().value(), "１２３");
+    }
+  }
+  ASSERT_TRUE(DeleteSession(handler, id));
+}
+
+TEST_F(SessionHandlerTest, SumiLiveConversionDelayRespectsExplicitOverrides) {
+  auto data = DataManager::CreateFromFile(oss_request_.file_path(),
+                                          oss_request_.magic_number());
+  ASSERT_OK(data.status());
+  auto engine = Engine::CreateEngine(*std::move(data));
+  ASSERT_OK(engine.status());
+  SessionHandler handler(*std::move(engine));
+
+  for (const int delay : {-1, 228, 0}) {
+    SCOPED_TRACE(delay);
+    commands::Command setup;
+    auto* config = setup.mutable_input()->mutable_config();
+    setup.mutable_input()->set_type(commands::Input::SET_CONFIG);
+    config->set_use_live_conversion(true);
+    config->set_preedit_method(config::Config::ROMAN);
+    if (delay >= 0) {
+      config->set_live_conversion_delay_msec(delay);
+    }
+    ASSERT_TRUE(handler.EvalCommand(&setup));
+    ASSERT_EQ(setup.output().error_code(), commands::Output::SESSION_SUCCESS);
+
+    uint64_t id = 0;
+    ASSERT_TRUE(CreateSession(handler, &id));
+    commands::Command command;
+    command.mutable_input()->set_id(id);
+    command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+    command.mutable_input()->mutable_command()->set_type(
+        commands::SessionCommand::TURN_ON_IME);
+    command.mutable_input()->mutable_command()->set_composition_mode(
+        commands::HIRAGANA);
+    ASSERT_TRUE(handler.EvalCommand(&command));
+    for (const char key : absl::string_view("nihon")) {
+      command.Clear();
+      command.mutable_input()->set_id(id);
+      command.mutable_input()->set_type(commands::Input::SEND_KEY);
+      command.mutable_input()->mutable_key()->set_key_code(key);
+      ASSERT_TRUE(handler.EvalCommand(&command));
+    }
+    if (delay != 0) {
+      ASSERT_TRUE(command.output().live_conversion_pending());
+      ASSERT_TRUE(command.output().has_callback());
+      EXPECT_EQ(command.output().callback().delay_millisec(),
+                delay == -1 ? 100 : delay);
+      const auto callback = command.output().callback().session_command();
+      command.Clear();
+      command.mutable_input()->set_id(id);
+      command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+      *command.mutable_input()->mutable_command() = callback;
+      ASSERT_TRUE(handler.EvalCommand(&command));
+    }
+    EXPECT_TRUE(command.output().live_conversion());
+    EXPECT_FALSE(command.output().live_conversion_pending());
+    EXPECT_TRUE(DeleteSession(handler, id));
+  }
+}
+
+TEST_F(SessionHandlerTest, SumiPredictionStartsAtFourReadingCharacters) {
+  auto data = DataManager::CreateFromFile(oss_request_.file_path(),
+                                          oss_request_.magic_number());
+  ASSERT_OK(data.status());
+  auto engine = Engine::CreateEngine(*std::move(data));
+  ASSERT_OK(engine.status());
+  SessionHandler handler(*std::move(engine));
+
+  // Ordinary composition, immediate live conversion, and delayed live
+  // conversion must agree about the passive candidate list.
+  for (const auto [live, delay] : {std::pair{false, 0u}, std::pair{true, 0u},
+                                  std::pair{true, 200u}}) {
+    SCOPED_TRACE(::testing::Message() << "live=" << live << " delay=" << delay);
+    auto config = config::ConfigHandler::GetCopiedConfig();
+    config.set_session_keymap(config::Config::MSIME);
+    config.set_preedit_method(config::Config::ROMAN);
+    config.set_use_dictionary_suggest(true);
+    config.set_use_history_suggest(false);
+    config.set_use_auto_conversion(false);
+    config.set_use_live_conversion(live);
+    config.set_live_conversion_delay_msec(delay);
+    config.set_selection_shortcut(config::Config::SHORTCUT_123456789);
+    config.set_show_candidate_window_on_initial_conversion(false);
+    commands::Command setup;
+    setup.mutable_input()->set_type(commands::Input::SET_CONFIG);
+    *setup.mutable_input()->mutable_config() = config;
+    ASSERT_TRUE(handler.EvalCommand(&setup));
+    ASSERT_EQ(setup.output().error_code(), commands::Output::SESSION_SUCCESS);
+
+    uint64_t id = 0;
+    ASSERT_TRUE(CreateSession(handler, &id));
+    const auto eval = [&](commands::Input input, bool allow_failure = false) {
+      commands::Command command;
+      input.set_id(id);
+      *command.mutable_input() = std::move(input);
+      EXPECT_TRUE(handler.EvalCommand(&command));
+      if (!allow_failure) {
+        EXPECT_EQ(command.output().error_code(),
+                  commands::Output::SESSION_SUCCESS);
+      }
+      return std::move(*command.mutable_output());
+    };
+    const auto send = [&](commands::SessionCommand session_command,
+                          bool allow_failure = false) {
+      commands::Input input;
+      input.set_type(commands::Input::SEND_COMMAND);
+      *input.mutable_command() = std::move(session_command);
+      return eval(std::move(input), allow_failure);
+    };
+    const auto type = [&](char ch) {
+      commands::Input input;
+      input.set_type(commands::Input::SEND_KEY);
+      input.mutable_key()->set_key_code(ch);
+      return eval(std::move(input));
+    };
+    const auto press = [&](commands::KeyEvent::SpecialKey key) {
+      commands::Input input;
+      input.set_type(commands::Input::SEND_KEY);
+      input.mutable_key()->set_special_key(key);
+      return eval(std::move(input));
+    };
+
+    commands::SessionCommand on;
+    on.set_type(commands::SessionCommand::TURN_ON_IME);
+    on.set_composition_mode(commands::HIRAGANA);
+    ASSERT_TRUE(send(on).status().activated());
+
+    commands::Output output;
+    for (const char ch : absl::string_view("ohayo")) {
+      output = type(ch);
+      EXPECT_TRUE(output.has_preedit());
+      EXPECT_FALSE(output.has_candidate_window());
+    }
+    if (delay != 0) {
+      ASSERT_TRUE(output.live_conversion_pending());
+      ASSERT_GT(output.preedit().segment_size(), 0);
+      for (const auto& segment : output.preedit().segment()) {
+        EXPECT_FALSE(segment.is_converted());
+      }
+      ASSERT_TRUE(output.has_callback());
+      output = send(output.callback().session_command());
+    }
+    EXPECT_EQ(output.live_conversion(), live);
+    EXPECT_FALSE(output.live_conversion_pending());
+    EXPECT_FALSE(output.has_candidate_window());
+    EXPECT_FALSE(output.preedit().is_manual_conversion());
+    ASSERT_GT(output.preedit().segment_size(), 0);
+    EXPECT_EQ(output.preedit().segment(0).is_converted(), live);
+    EXPECT_EQ(output.preedit().segment(0).annotation(),
+              live ? commands::Preedit::Segment::HIGHLIGHT
+                   : commands::Preedit::Segment::UNDERLINE);
+
+    // A pending k after おはよ does not count as a fourth kana.
+    EXPECT_FALSE(type('k').has_candidate_window());
+    EXPECT_FALSE(press(commands::KeyEvent::BACKSPACE).has_candidate_window());
+    EXPECT_FALSE(press(commands::KeyEvent::TAB).has_candidate_window());
+
+    output = type('u');  // おはよう
+    ASSERT_TRUE(output.has_candidate_window());
+    EXPECT_EQ(output.candidate_window().category(), commands::SUGGESTION);
+    if (delay != 0) {
+      ASSERT_TRUE(output.has_callback());
+      output = send(output.callback().session_command());
+    }
+    ASSERT_TRUE(output.has_candidate_window());
+    ASSERT_GT(output.candidate_window().candidate_size(), 0);
+    const int old_id = output.candidate_window().candidate(0).id();
+
+    output = press(commands::KeyEvent::BACKSPACE);
+    EXPECT_TRUE(output.has_preedit());
+    EXPECT_FALSE(output.has_candidate_window());
+    commands::SessionCommand stale_click;
+    stale_click.set_type(commands::SessionCommand::SUBMIT_CANDIDATE);
+    stale_click.set_id(old_id);
+    output = send(stale_click, /*allow_failure=*/true);
+    EXPECT_FALSE(output.has_result());
+    EXPECT_FALSE(output.has_candidate_window());
+
+    output = press(commands::KeyEvent::SPACE);
+    ASSERT_TRUE(output.has_candidate_window());
+    EXPECT_EQ(output.candidate_window().category(), commands::CONVERSION);
+    EXPECT_FALSE(output.live_conversion());
+    EXPECT_TRUE(output.preedit().is_manual_conversion());
+    ASSERT_GT(output.preedit().segment_size(), 0);
+    EXPECT_TRUE(output.preedit().segment(0).is_converted());
+    EXPECT_EQ(output.preedit().segment(0).annotation(),
+              commands::Preedit::Segment::HIGHLIGHT);
+    ASSERT_GE(output.candidate_window().candidate_size(), 2);
+    const auto& second = output.candidate_window().candidate(1);
+    EXPECT_EQ(second.annotation().shortcut(), "2");
+    const int second_index = second.index();
+    output = type('2');
+    ASSERT_TRUE(output.candidate_window().has_focused_index());
+    EXPECT_EQ(output.candidate_window().focused_index(), second_index);
+    EXPECT_TRUE(output.preedit().is_manual_conversion());
+    output = press(commands::KeyEvent::ENTER);
+    EXPECT_TRUE(output.has_result());
+    EXPECT_FALSE(output.has_preedit());
+    ASSERT_TRUE(DeleteSession(handler, id));
+
+    ASSERT_TRUE(CreateSession(handler, &id));
+    ASSERT_TRUE(send(on).status().activated());
+    for (const char ch : absl::string_view("ohayou")) {
+      output = type(ch);
+    }
+    ASSERT_TRUE(output.has_candidate_window());
+    ASSERT_EQ(output.candidate_window().category(), commands::SUGGESTION);
+    output = press(commands::KeyEvent::TAB);
+    ASSERT_TRUE(output.has_candidate_window());
+    ASSERT_EQ(output.candidate_window().category(), commands::PREDICTION);
+    EXPECT_FALSE(output.preedit().is_manual_conversion());
+    ASSERT_GE(output.candidate_window().candidate_size(), 2);
+    EXPECT_EQ(output.candidate_window().candidate(1).annotation().shortcut(),
+              "2");
+    const std::string predicted = output.candidate_window().candidate(1).value();
+    output = type('2');
+    ASSERT_TRUE(output.candidate_window().has_focused_index());
+    EXPECT_EQ(output.candidate_window().focused_index(),
+              output.candidate_window().candidate(1).index());
+    output = press(commands::KeyEvent::ENTER);
+    ASSERT_TRUE(output.has_result());
+    EXPECT_EQ(output.result().value(), predicted);
+    ASSERT_TRUE(DeleteSession(handler, id));
+
+    // Also hit Space on pending live conversion, before delivering a timer.
+    if (delay != 0) {
+      ASSERT_TRUE(CreateSession(handler, &id));
+      ASSERT_TRUE(send(on).status().activated());
+      for (const char ch : absl::string_view("nihon")) {
+        output = type(ch);
+        EXPECT_FALSE(output.has_candidate_window());
+      }
+      ASSERT_TRUE(output.live_conversion_pending());
+      output = press(commands::KeyEvent::SPACE);
+      ASSERT_TRUE(output.has_candidate_window());
+      EXPECT_EQ(output.candidate_window().category(), commands::CONVERSION);
+      EXPECT_TRUE(output.preedit().is_manual_conversion());
+      output = press(commands::KeyEvent::ESCAPE);
+      ASSERT_TRUE(output.has_preedit());
+      EXPECT_FALSE(output.preedit().is_manual_conversion());
+      ASSERT_TRUE(DeleteSession(handler, id));
+    }
+  }
+}
+
+TEST_F(SessionHandlerTest, SumiCommaAndFullStopStayInPreeditUntilEnter) {
+  auto data = DataManager::CreateFromFile(oss_request_.file_path(),
+                                          oss_request_.magic_number());
+  ASSERT_OK(data.status());
+  auto engine = Engine::CreateEngine(*std::move(data));
+  ASSERT_OK(engine.status());
+  SessionHandler handler(*std::move(engine));
+
+  for (const auto [live, delay] : {std::pair{false, 0u}, std::pair{true, 0u},
+                                  std::pair{true, 200u}}) {
+    auto config = config::ConfigHandler::GetCopiedConfig();
+    config.set_session_keymap(config::Config::MSIME);
+    config.set_preedit_method(config::Config::ROMAN);
+    config.set_punctuation_method(config::Config::TOUTEN_KUTEN);
+    config.set_use_auto_conversion(false);
+    config.set_use_live_conversion(live);
+    config.set_live_conversion_delay_msec(delay);
+    // Existing Sumi profiles may have stored the legacy direct-commit keys.
+    config.set_use_direct_commit(true);
+    config.set_direct_commit_key(config::Config::DIRECT_COMMIT_KUTEN |
+                                 config::Config::DIRECT_COMMIT_TOUTEN |
+                                 config::Config::DIRECT_COMMIT_EXCLAMATION_MARK);
+    commands::Command setup;
+    setup.mutable_input()->set_type(commands::Input::SET_CONFIG);
+    *setup.mutable_input()->mutable_config() = config;
+    ASSERT_TRUE(handler.EvalCommand(&setup));
+    ASSERT_EQ(setup.output().error_code(), commands::Output::SESSION_SUCCESS);
+
+    for (const auto [key, punctuation] :
+         {std::pair{'.', "。"}, std::pair{',', "、"}}) {
+      SCOPED_TRACE(::testing::Message()
+                   << "live=" << live << " delay=" << delay << " key=" << key);
+      uint64_t id = 0;
+      ASSERT_TRUE(CreateSession(handler, &id));
+      const auto eval = [&](commands::Input input) {
+        commands::Command command;
+        input.set_id(id);
+        *command.mutable_input() = std::move(input);
+        EXPECT_TRUE(handler.EvalCommand(&command));
+        EXPECT_EQ(command.output().error_code(),
+                  commands::Output::SESSION_SUCCESS);
+        return std::move(*command.mutable_output());
+      };
+      const auto type = [&](char ch) {
+        commands::Input input;
+        input.set_type(commands::Input::SEND_KEY);
+        input.mutable_key()->set_key_code(ch);
+        return eval(std::move(input));
+      };
+      const auto send = [&](const commands::SessionCommand& session_command) {
+        commands::Input input;
+        input.set_type(commands::Input::SEND_COMMAND);
+        *input.mutable_command() = session_command;
+        return eval(std::move(input));
+      };
+
+      commands::SessionCommand on;
+      on.set_type(commands::SessionCommand::TURN_ON_IME);
+      on.set_composition_mode(commands::HIRAGANA);
+      ASSERT_TRUE(send(on).status().activated());
+      for (const char ch : absl::string_view("nihon")) {
+        EXPECT_TRUE(type(ch).has_preedit());
+      }
+
+      commands::Output output = type(key);
+      ASSERT_FALSE(output.has_result());
+      ASSERT_TRUE(output.has_preedit());
+      auto visible_preedit = [](const commands::Output& output) {
+        std::string value;
+        for (const auto& segment : output.preedit().segment()) {
+          value += segment.value();
+        }
+        return value;
+      };
+      EXPECT_TRUE(visible_preedit(output).ends_with(punctuation));
+      if (delay != 0) {
+        ASSERT_TRUE(output.live_conversion_pending());
+        ASSERT_TRUE(output.has_callback());
+        output = send(output.callback().session_command());
+        EXPECT_FALSE(output.has_result());
+        EXPECT_TRUE(output.live_conversion());
+        EXPECT_TRUE(visible_preedit(output).ends_with(punctuation));
+      }
+
+      // Continuing to type extends the same composition, including the mark.
+      output = type('a');
+      ASSERT_FALSE(output.has_result());
+      const std::string visible = visible_preedit(output);
+      EXPECT_NE(visible.find(punctuation), std::string::npos);
+      commands::Input enter;
+      enter.set_type(commands::Input::SEND_KEY);
+      enter.mutable_key()->set_special_key(commands::KeyEvent::ENTER);
+      output = eval(std::move(enter));
+      ASSERT_TRUE(output.has_result());
+      EXPECT_EQ(output.result().value(), visible);
+      EXPECT_FALSE(output.has_preedit());
+      ASSERT_TRUE(DeleteSession(handler, id));
+    }
+  }
+}
+
+TEST_F(SessionHandlerTest, SumiDisablesModeSelectionWithoutDisablingImeOff) {
+  SessionHandler handler(CreateMockDataEngine());
+  uint64_t id = 0;
+  ASSERT_TRUE(CreateSession(handler, &id));
+  const auto send = [&](commands::SessionCommand::CommandType action,
+                        commands::CompositionMode mode) {
+    commands::Command command;
+    auto* input = command.mutable_input();
+    input->set_id(id);
+    input->set_type(commands::Input::SEND_COMMAND);
+    input->mutable_command()->set_type(action);
+    if (mode != commands::DIRECT) {
+      input->mutable_command()->set_composition_mode(mode);
+    }
+    EXPECT_TRUE(handler.EvalCommand(&command));
+    EXPECT_EQ(command.output().error_code(), commands::Output::SESSION_SUCCESS);
+    return command.output().status();
+  };
+
+  using SessionCommand = commands::SessionCommand;
+  for (const auto mode : {commands::HIRAGANA, commands::FULL_KATAKANA,
+                          commands::HALF_KATAKANA, commands::HALF_ASCII,
+                          commands::FULL_ASCII}) {
+    SCOPED_TRACE(mode);
+    const auto fallback = mode == commands::HIRAGANA ? commands::HALF_ASCII
+                                                      : commands::HIRAGANA;
+    commands::Command patch_command;
+    auto* input = patch_command.mutable_input();
+    input->set_type(commands::Input::PATCH_CONFIG);
+    auto* patch = input->mutable_config_patch();
+    patch->set_expected_revision(config::ConfigHandler::GetSnapshot().revision);
+    patch->mutable_sumi_windows_settings()->set_sumi_enabled_input_modes(
+        config::SumiInputModeBit(fallback));  // Direct menu entry is off, too.
+    ASSERT_TRUE(handler.EvalCommand(&patch_command));
+    ASSERT_EQ(patch_command.output().config_patch_status(),
+              config::ConfigPatch::SAVED);
+    EXPECT_EQ(send(SessionCommand::TURN_ON_IME, mode).mode(), fallback);
+    send(SessionCommand::SWITCH_COMPOSITION_MODE, mode);
+    auto status = send(SessionCommand::GET_STATUS, commands::DIRECT);
+    EXPECT_TRUE(status.activated());
+    EXPECT_EQ(status.mode(), fallback);
+    EXPECT_FALSE(send(SessionCommand::TURN_OFF_IME, commands::DIRECT).activated());
+  }
+  EXPECT_TRUE(DeleteSession(handler, id));
+}
+
+TEST_F(SessionHandlerTest, SumiHalfAsciiWithoutConversionNeverStartsPreedit) {
+  SessionHandler handler(CreateMockDataEngine());
+  uint64_t id = 0;
+  ASSERT_TRUE(CreateSession(handler, &id));
+  const auto set_mode = [&](commands::SessionCommand::CommandType action) {
+    commands::Command command;
+    command.mutable_input()->set_id(id);
+    command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+    auto* mode = command.mutable_input()->mutable_command();
+    mode->set_type(action);
+    mode->set_composition_mode(commands::HALF_ASCII);
+    EXPECT_TRUE(handler.EvalCommand(&command));
+    return command.output();
+  };
+  const auto send_key = [&](const commands::KeyEvent& key) {
+    commands::Command command;
+    command.mutable_input()->set_id(id);
+    command.mutable_input()->set_type(commands::Input::SEND_KEY);
+    *command.mutable_input()->mutable_key() = key;
+    EXPECT_TRUE(handler.EvalCommand(&command));
+    return command.output();
+  };
+  const auto type = [&](unsigned char letter) {
+    commands::KeyEvent key;
+    key.set_key_code(letter);
+    return send_key(key);
+  };
+  const auto expect_pass_through = [](const commands::Output& direct) {
+    EXPECT_FALSE(direct.consumed());
+    EXPECT_FALSE(direct.has_preedit());
+    EXPECT_FALSE(direct.has_result());
+    EXPECT_FALSE(direct.has_candidate_window());
+  };
+
+  using SessionCommand = commands::SessionCommand;
+  EXPECT_EQ(set_mode(SessionCommand::TURN_ON_IME).status().mode(),
+            commands::HALF_ASCII);
+  const auto conversion = type('a');
+  EXPECT_TRUE(conversion.consumed());
+  ASSERT_TRUE(conversion.has_preedit());
+  EXPECT_EQ(conversion.preedit().segment(0).value(), "a");
+
+  // The menu leaf for 「変換なし」 uses the same TURN_OFF_IME command as the
+  // TSF switcher, closing any old composition and leaving new keys to the app.
+  const auto switch_off = set_mode(SessionCommand::TURN_OFF_IME);
+  EXPECT_FALSE(switch_off.status().activated());
+  EXPECT_FALSE(switch_off.has_preedit());
+  ASSERT_TRUE(switch_off.has_result());
+  EXPECT_EQ(switch_off.result().value(), "a");
+  for (const unsigned char letter : {'a', '2', '.'}) {
+    expect_pass_through(type(letter));
+  }
+  for (const auto special : {commands::KeyEvent::SPACE,
+                             commands::KeyEvent::ENTER}) {
+    commands::KeyEvent key;
+    key.set_special_key(special);
+    expect_pass_through(send_key(key));
+  }
+  EXPECT_TRUE(set_mode(SessionCommand::TURN_ON_IME).status().activated());
+  EXPECT_TRUE(type('b').has_preedit());
+  EXPECT_TRUE(DeleteSession(handler, id));
+}
+#endif  // SUMI_IME_PREVIEW
 
 // Exercise the complete configuration lifecycle against an already-created
 // Session.  The fixture isolates ConfigHandler storage in a temporary profile.

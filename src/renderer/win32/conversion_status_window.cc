@@ -252,12 +252,15 @@ void ConversionStatusWindow::RaiseWithoutActivation() {
 void ConversionStatusWindow::OnUpdate(
     const commands::RendererCommand& command, const LayoutManager& layout,
     HWND ruby, HWND candidate) {
+  if (!IsWindow()) {
+    return;
+  }
   const auto settings = config::ConfigHandler::GetSharedConfig();
   // Suppress the badge for active candidate selection, not for an
   // unfocused passive suggestion accompanying live conversion. The latter
   // deliberately coexists with the ruby window.
   const bool candidate_visible = candidate && ::IsWindowVisible(candidate);
-  if (!IsWindow() || !command.visible() || !command.has_output() ||
+  if (!command.visible() || !command.has_output() ||
       !settings->show_conversion_status_indicator() ||
       ShouldHideConversionStatusForCandidate(command.output(),
                                              candidate_visible)) {

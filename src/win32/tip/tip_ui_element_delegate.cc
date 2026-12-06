@@ -478,7 +478,11 @@ class TipUiElementDelegateImpl final : public TipUiElementDelegate {
         msg = L"\u30AB";
         break;
       case commands::HALF_ASCII:
+#if defined(SUMI_IME_PREVIEW)
+        msg = L"A";
+#else
         msg = L"_A";
+#endif
         break;
       case commands::FULL_ASCII:
         msg = L"\uFF21";

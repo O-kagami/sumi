@@ -35,6 +35,7 @@
 
 #include "client/client.h"
 #include "client/client_interface.h"
+#include "config/config_handler.h"
 #include "protocol/commands.pb.h"
 #include "win32/base/config_snapshot.h"
 #include "win32/base/deleter.h"
@@ -178,6 +179,16 @@ const InputBehavior& TipPrivateContext::input_behavior() const {
 
 InputBehavior* TipPrivateContext::mutable_input_behavior() {
   return &state_->input_behavior_;
+}
+
+bool TipPrivateContext::IsModeIndicatorEnabled() const {
+#if defined(SUMI_IME_PREVIEW)
+  // The settings app reloads the saved config in each host. Do not cache
+  // this setting in the process-lifetime keymap snapshot.
+  return config::ConfigHandler::GetSharedConfig()->use_mode_indicator();
+#else
+  return state_->input_behavior_.use_mode_indicator;
+#endif
 }
 
 WritingDirection TipPrivateContext::composition_writing_direction() const {

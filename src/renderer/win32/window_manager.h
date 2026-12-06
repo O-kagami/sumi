@@ -80,6 +80,7 @@ class WindowManager {
   std::unique_ptr<RubyWindow> ruby_window_;
   std::unique_ptr<ConversionStatusWindow> conversion_status_window_;
   std::unique_ptr<LayoutManager> layout_manager_;
+  PreeditUnderlineWindow preedit_underlines_;
   client::SendCommandInterface* send_command_interface_;
   POINT last_position_;
   // Tracks the last passive-suggestion geometry only for candidate/ruby

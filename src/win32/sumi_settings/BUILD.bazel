@@ -1,0 +1,79 @@
+load("//:build_defs.bzl", "mozc_cc_library", "mozc_win32_cc_prod_binary")
+
+mozc_cc_library(
+    name = "preview_environment",
+    srcs = ["preview_environment.cc"],
+    hdrs = [
+        "preview_environment.h",
+        "preview_paths.h",
+    ],
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = [
+        "//base:system_util",
+        "//base/win32:wide_char",
+    ],
+)
+
+# The WinUI executable is built by MSBuild. Only the C ABI bridge links to
+# Mozc; under --config=sumi_ime_preview it uses the installed Sumi server.
+mozc_win32_cc_prod_binary(
+    name = "settings_backend",
+    srcs = [
+        "dictionary_backend.cc",
+        "dictionary_backend.h",
+        "settings_backend.cc",
+        "settings_backend.h",
+    ],
+    defines = ["SUMI_SETTINGS_BACKEND_EXPORTS"],
+    executable_name_map = {"Mozc": "sumi_settings_backend.dll"},
+    static_crt = True,
+    deps = [
+        "//base:hash",
+        "//base/win32:wide_char",
+        "//bazel/win32:ole32",
+        "//client",
+        "//config:sumi_font_catalog",
+        "//config:sumi_input_modes",
+        "//config:sumi_mode_icon_size",
+        "//config:sumi_underline_level",
+        "//dictionary:user_dictionary_storage",
+        "//dictionary:user_dictionary_util",
+        "//dictionary:user_pos",
+        "//protocol:config_cc_proto",
+        "//protocol:user_dictionary_storage_cc_proto",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/strings:string_view",
+        "@com_google_absl//absl/time",
+        "@com_microsoft_wil//:wil",
+    ] + select({
+        "//:sumi_ime_preview": [
+            "//base/win32:scoped_com",
+            "//win32/base:msctf_dll",
+            "//win32/base:sumi_diagnostic_log",
+            "//win32/base:sumi_mode_icon_notification",
+            "//win32/base:tsf_profile",
+        ],
+        "//conditions:default": [
+            ":preview_environment",
+            "//ipc",
+        ],
+    }),
+)
+
+# Development only: not referenced by any MSI, registration or startup target.
+mozc_win32_cc_prod_binary(
+    name = "settings_preview_server",
+    srcs = ["preview_server.cc"],
+    executable_name_map = {"Mozc": "sumi_settings_preview_server.exe"},
+    static_crt = True,
+    deps = [
+        ":preview_environment",
+        "//base:init_mozc",
+        "//base:process_mutex",
+        "//config:config_command",
+        "//ipc",
+        "//protocol:commands_cc_proto",
+        "@com_google_absl//absl/strings:string_view",
+        "@com_google_absl//absl/time",
+    ],
+)

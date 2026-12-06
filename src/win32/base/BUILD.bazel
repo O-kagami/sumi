@@ -44,6 +44,35 @@ load(
 package(default_visibility = ["//win32:__subpackages__"])
 
 mozc_cc_library(
+    name = "sumi_diagnostic_log",
+    srcs = ["sumi_diagnostic_log.cc"],
+    hdrs = ["sumi_diagnostic_log.h"],
+    tags = MOZC_TAGS.WIN_ONLY,
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = [
+        "//base:system_util",
+        "//base/win32:wide_char",
+        "//bazel/win32:advapi32",
+        "@com_microsoft_wil//:wil",
+    ],
+)
+
+mozc_cc_test(
+    name = "sumi_diagnostic_log_test",
+    size = "small",
+    srcs = ["sumi_diagnostic_log_test.cc"],
+    tags = MOZC_TAGS.WIN_ONLY,
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = [
+        ":sumi_diagnostic_log",
+        "//bazel/win32:advapi32",
+        "//testing:gunit_main",
+        "//testing:mozctest",
+        "@com_microsoft_wil//:wil",
+    ],
+)
+
+mozc_cc_library(
     name = "config_snapshot",
     srcs = ["config_snapshot.cc"],
     hdrs = ["config_snapshot.h"],
@@ -306,6 +335,29 @@ mozc_cc_test(
 )
 
 mozc_cc_library(
+    name = "sumi_bundled_font",
+    srcs = ["sumi_bundled_font.cc"],
+    hdrs = ["sumi_bundled_font.h"],
+    target_compatible_with = ["@platforms//os:windows"],
+    visibility = [
+        "//renderer/win32:__pkg__",
+        "//win32/tip:__pkg__",
+    ],
+    deps = [
+        "//base/win32:wide_char",
+        "//bazel/win32:gdi32",
+        "//config:sumi_font_catalog",
+    ],
+)
+
+mozc_cc_library(
+    name = "sumi_mode_icon_notification",
+    hdrs = ["sumi_mode_icon_notification.h"],
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = ["//bazel/win32:user32"],
+)
+
+mozc_cc_library(
     name = "text_icon",
     srcs = ["text_icon.cc"],
     hdrs = ["text_icon.h"],
@@ -449,6 +501,7 @@ mozc_cc_library(
     target_compatible_with = ["@platforms//os:windows"],
     deps = [
         ":display_name_resource_h",
+        "//base/win32:sumi_ime_identity",
     ],
 )
 

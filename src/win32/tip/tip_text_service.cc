@@ -38,6 +38,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -58,7 +59,10 @@
 #include "base/win32/hresult.h"
 #include "base/win32/hresultor.h"
 #include "base/win32/win_util.h"
+#include "config/config_handler.h"
+#include "config/sumi_input_modes.h"
 #include "protocol/commands.pb.h"
+#include "win32/base/sumi_mode_icon_notification.h"
 #include "win32/base/win32_window_util.h"
 #include "win32/tip/tip_display_attributes.h"
 #include "win32/tip/tip_dll_module.h"
@@ -76,6 +80,10 @@
 #include "win32/tip/tip_status.h"
 #include "win32/tip/tip_thread_context.h"
 #include "win32/tip/tip_ui_handler.h"
+
+#if defined(SUMI_IME_PREVIEW)
+#include "win32/base/sumi_diagnostic_log.h"
+#endif
 
 namespace mozc {
 namespace win32 {
@@ -135,6 +143,18 @@ bool NeedsRendererUpdateOnLayoutChange(TipTextService* text_service,
 
   const commands::Output& output = private_context->last_output();
 
+#if defined(SUMI_IME_PREVIEW)
+  if (output.has_preedit() &&
+      !private_context->sumi_overlay_underline_ranges().empty()) {
+    return true;
+  }
+  if (const uint32_t missing = text_service->SumiUnderlineFallbackStyles();
+      missing != 0 &&
+      HasSumiUnderlineFallback(output, missing,
+                               *config::ConfigHandler::GetSharedConfig())) {
+    return true;
+  }
+#endif
   if ((output.live_conversion() || output.pre_live_conversion_reading()) &&
       output.has_preedit()) {
     return true;
@@ -156,7 +176,7 @@ bool NeedsRendererUpdateOnLayoutChange(TipTextService* text_service,
     return false;
   }
 
-  return private_context->input_behavior().use_mode_indicator &&
+  return private_context->IsModeIndicatorEnabled() &&
          input_mode_manager->IsIndicatorVisible();
 }
 
@@ -199,10 +219,15 @@ constexpr GUID kTipFunctionProvider = {
 #else  // GOOGLE_JAPANESE_INPUT_BUILD
 
 constexpr char kHelpUrl[] = "https://github.com/koyasi777/mozkey";
+#if defined(SUMI_IME_PREVIEW)
+constexpr wchar_t kTaskWindowClassName[] = L"Sumi Immersive Task Message Window";
+constexpr wchar_t kThemeWindowClassName[] = L"Sumi Theme Change Window";
+#else
 constexpr wchar_t kTaskWindowClassName[] =
     L"Mozc Immersive Task Message Window";
 constexpr wchar_t kThemeWindowClassName[] =
     L"Mozc Theme Change Window";
+#endif
 
 // {F16B7D92-84B0-4AC6-A35B-06EA77180A18}
 constexpr GUID kTipPreservedKey_Kanji = {
@@ -235,6 +260,11 @@ constexpr GUID kTipFunctionProvider = {
 #endif  // GOOGLE_JAPANESE_INPUT_BUILD
 
 HRESULT SpawnTool(const std::string& command) {
+#if defined(SUMI_IME_PREVIEW)
+  if (command != "config_dialog") {
+    return E_NOTIMPL;
+  }
+#endif
   if (!Process::SpawnMozcProcess(kMozcTool, "--mode=" + command)) {
     return E_FAIL;
   }
@@ -467,10 +497,12 @@ class TipTextServiceImpl
         thread_focus_cookie_(TF_INVALID_COOKIE),
         keyboard_openclose_cookie_(TF_INVALID_COOKIE),
         keyboard_inputmode_conversion_cookie_(TF_INVALID_COOKIE),
+#if !defined(SUMI_IME_PREVIEW)
         input_attribute_(TF_INVALID_GUIDATOM),
         converted_attribute_(TF_INVALID_GUIDATOM),
         zenz_live_correction_attribute_(TF_INVALID_GUIDATOM),
         pending_roman_attribute_(TF_INVALID_GUIDATOM),
+#endif
         thread_context_(nullptr),
         task_window_handle_(nullptr),
         theme_window_handle_(nullptr),
@@ -564,6 +596,9 @@ class TipTextServiceImpl
       // unloaded. In such case, we can do nothing safely. b/7915484.
       return S_OK;  // the returned value will be ignored according to the MSDN.
     }
+#if defined(SUMI_IME_PREVIEW)
+    sumi_diagnostics::Record(sumi_diagnostics::Event::kTipActivation, S_OK);
+#endif
     thread_context_ = std::make_unique<TipThreadContext>();
     StorePointerForCurrentThread(this);
 
@@ -636,6 +671,16 @@ class TipTextServiceImpl
     }
 
     result = InitLanguageBar();
+#if defined(SUMI_IME_PREVIEW)
+    sumi_diagnostics::Record(sumi_diagnostics::Event::kLangBarInit, result);
+    // Windows reads the brand icon from the language profile. This only tests
+    // its presence in the loaded TIP; it does not imply Windows displayed it.
+    const bool logo_present =
+        ::FindResourceW(TipDllModule::module_handle(),
+                        MAKEINTRESOURCEW(IDI_IMM32), RT_GROUP_ICON) != nullptr;
+    sumi_diagnostics::Record(sumi_diagnostics::Event::kBrandResource,
+                             logo_present ? S_OK : E_FAIL);
+#endif
     if (FAILED(result)) {
       LOG(ERROR) << "InitLanguageBar failed: " << result;
       return result;
@@ -735,6 +780,16 @@ class TipTextServiceImpl
 
     // Compare the given GUID with known ones and creates a new instance of the
     // specified display attribute.
+#if defined(SUMI_IME_PREVIEW)
+    for (size_t i = 0; i < kSumiDisplayAttributeCount; ++i) {
+      if (::IsEqualGUID(guid, GetSumiDisplayAttributeGuid(i))) {
+        *attribute = MakeSumiDisplayAttribute(i).detach();
+        return S_OK;
+      }
+    }
+    *attribute = nullptr;
+    return E_INVALIDARG;
+#else
     if (::IsEqualGUID(guid, TipDisplayAttributeInput::guid())) {
       *attribute = MakeComPtr<TipDisplayAttributeInput>().detach();
     } else if (::IsEqualGUID(guid, TipDisplayAttributeConverted::guid())) {
@@ -751,6 +806,7 @@ class TipTextServiceImpl
     }
 
     return S_OK;
+#endif
   }
 
   // ITfThreadMgrEventSink
@@ -805,6 +861,10 @@ class TipTextServiceImpl
   // ITfThreadFocusSink
   STDMETHODIMP OnSetThreadFocus() override {
     EnsureKanaLockUnlocked();
+#if defined(SUMI_IME_PREVIEW)
+    // The saved setting is also picked up if a host missed the broadcast.
+    langbar_.ReloadModeIconAppearance();
+#endif
 
     // A temporary workaround for b/24793812.  When previous attempt to
     // establish conection failed, retry again as if this was the first attempt.
@@ -972,15 +1032,49 @@ class TipTextServiceImpl
     }
 
     if (::IsEqualGUID(guid, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION)) {
-      TipEditSession::OnModeChangedAsync(this);
+      const bool requested = TipEditSession::OnModeChangedAsync(this);
+#if defined(SUMI_IME_PREVIEW)
+      sumi_diagnostics::Record(sumi_diagnostics::Event::kTsfConversionChanged,
+                               requested ? S_OK : E_FAIL);
+#else
+      (void)requested;
+#endif
     } else if (::IsEqualGUID(guid, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)) {
-      TipEditSession::OnOpenCloseChangedAsync(this);
+      const bool requested = TipEditSession::OnOpenCloseChangedAsync(this);
+#if defined(SUMI_IME_PREVIEW)
+      sumi_diagnostics::Record(sumi_diagnostics::Event::kTsfOpenCloseChanged,
+                               requested ? S_OK : E_FAIL);
+#else
+      (void)requested;
+#endif
     }
     return S_OK;
   }
 
   // TipLangBarCallback
+#if defined(SUMI_IME_PREVIEW)
+  bool CanSelectMenuItem(ItemId menu_id) const override {
+    if (menu_id == TipLangBarCallback::kHalfAlphanumericGroup) {
+      static_assert(config::kSumiHalfAsciiModes ==
+                    (config::SumiInputModeBit(commands::DIRECT) |
+                     config::SumiInputModeBit(commands::HALF_ASCII)));
+      return (config::ConfigHandler::GetSharedConfig()
+                  ->sumi_enabled_input_modes() &
+              config::kSumiHalfAsciiModes) != 0;
+    }
+    if (menu_id < TipLangBarCallback::kDirect ||
+        menu_id > TipLangBarCallback::kHalfKatakana) {
+      return true;
+    }
+    return config::IsSumiInputModeEnabled(
+        config::ConfigHandler::GetSharedConfig()->sumi_enabled_input_modes(),
+        GetMozcMode(menu_id));
+  }
+#endif
   STDMETHODIMP OnMenuSelect(ItemId menu_id) override {
+    if (!CanSelectMenuItem(menu_id)) {
+      return E_ACCESSDENIED;
+    }
     switch (menu_id) {
       case TipLangBarCallback::kDirect:
       case TipLangBarCallback::kHiragana:
@@ -989,7 +1083,8 @@ class TipTextServiceImpl
       case TipLangBarCallback::kFullAlphanumeric:
       case TipLangBarCallback::kHalfKatakana: {
         const commands::CompositionMode mozc_mode = GetMozcMode(menu_id);
-        return TipEditSession::SwitchInputModeAsync(this, mozc_mode);
+        const bool scheduled = TipEditSession::SwitchInputModeAsync(this, mozc_mode);
+        return scheduled ? S_OK : E_FAIL;
       }
       case TipLangBarCallback::kProperty:
       case TipLangBarCallback::kDictionary:
@@ -1013,9 +1108,15 @@ class TipTextServiceImpl
                  : E_FAIL;
     }
 
-    // Like MSIME 2012, switch to Hiragana mode when the LangBar button is
-    // clicked.
-    return TipEditSession::SwitchInputModeAsync(this, commands::HIRAGANA);
+    // Like MSIME 2012, prefer hiragana when enabling the IME from the taskbar.
+    auto mode = commands::HIRAGANA;
+#if defined(SUMI_IME_PREVIEW)
+    mode = static_cast<commands::CompositionMode>(
+        config::ResolveSumiActiveInputMode(
+            config::ConfigHandler::GetSharedConfig()->sumi_enabled_input_modes(),
+            mode));
+#endif
+    return TipEditSession::SwitchInputModeAsync(this, mode) ? S_OK : E_FAIL;
   }
 
   // TipTextService
@@ -1024,6 +1125,18 @@ class TipTextServiceImpl
   bool IsImmersiveMode() const override {
     return (activate_flags_ & kTfTmfImmersiveMode) != 0;
   }
+#if defined(SUMI_IME_PREVIEW)
+  TfGuidAtom sumi_display_attribute(size_t index) const override {
+    return sumi_display_attributes_[index];
+  }
+  bool AllowsSumiUnderlineOverlay() const override {
+    return (activate_flags_ &
+            (TF_TMAE_SECUREMODE | TF_TMAE_UIELEMENTENABLEDONLY)) == 0;
+  }
+  uint32_t SumiUnderlineFallbackStyles() const override {
+    return AllowsSumiUnderlineOverlay() ? sumi_underline_fallback_styles_ : 0;
+  }
+#else
   TfGuidAtom input_attribute() const override { return input_attribute_; }
   TfGuidAtom converted_attribute() const override {
     return converted_attribute_;
@@ -1034,6 +1147,7 @@ class TipTextServiceImpl
   TfGuidAtom pending_roman_attribute() const override {
     return pending_roman_attribute_;
   }
+#endif
   HWND renderer_callback_window_handle() const override {
     return renderer_callback_window_handle_;
   }
@@ -1437,8 +1551,24 @@ class TipTextServiceImpl
       return E_UNEXPECTED;
     }
 
-    // Register display attributes for normal input, converted text, applied
-    // Zenz correction, and unresolved trailing Roman input.
+#if defined(SUMI_IME_PREVIEW)
+    // A missing attribute only affects runs that use that state and script.
+    const auto manager =
+        ComCreateInstance<ITfDisplayAttributeMgr>(CLSID_TF_DisplayAttributeMgr);
+    sumi_underline_fallback_styles_ = 0;
+    for (size_t i = 0; i < sumi_display_attributes_.size(); ++i) {
+      const GUID& guid = GetSumiDisplayAttributeGuid(i);
+      RETURN_IF_FAILED_HRESULT(
+          category_->RegisterGUID(guid, &sumi_display_attributes_[i]));
+      wil::com_ptr_nothrow<ITfDisplayAttributeInfo> info;
+      TF_DISPLAYATTRIBUTE attr{};
+      if (!manager ||
+          manager->GetDisplayAttributeInfo(guid, info.put(), nullptr) != S_OK ||
+          !info || info->GetAttributeInfo(&attr) != S_OK) {
+        sumi_underline_fallback_styles_ |= uint32_t{1} << i;
+      }
+    }
+#else
     RETURN_IF_FAILED_HRESULT(category_->RegisterGUID(
         TipDisplayAttributeInput::guid(), &input_attribute_));
     RETURN_IF_FAILED_HRESULT(category_->RegisterGUID(
@@ -1446,8 +1576,10 @@ class TipTextServiceImpl
     RETURN_IF_FAILED_HRESULT(category_->RegisterGUID(
         TipDisplayAttributeZenzLiveCorrection::guid(),
         &zenz_live_correction_attribute_));
-    return category_->RegisterGUID(TipDisplayAttributePendingRoman::guid(),
-                                   &pending_roman_attribute_);
+    RETURN_IF_FAILED_HRESULT(category_->RegisterGUID(
+        TipDisplayAttributePendingRoman::guid(), &pending_roman_attribute_));
+#endif
+    return S_OK;
   }
 
   HRESULT InitTaskWindow() {
@@ -1485,7 +1617,7 @@ class TipTextServiceImpl
 
     // WM_SETTINGCHANGE broadcasts are not delivered to HWND_MESSAGE windows.
     // Keep the existing task window message-only and use a separate hidden
-    // top-level tool window solely as a system-theme broadcast receiver.
+    // top-level tool window to receive appearance-change notifications.
     theme_window_handle_ = ::CreateWindowExW(
         WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kThemeWindowClassName, L"",
         WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, g_module, nullptr);
@@ -1514,10 +1646,28 @@ class TipTextServiceImpl
       return ::DefWindowProcW(window_handle, message, wparam, lparam);
     }
 
-    if (window_handle == self->theme_window_handle_ &&
+    bool appearance_changed =
         message == WM_SETTINGCHANGE && lparam != 0 &&
-        ::lstrcmpW(reinterpret_cast<LPCWSTR>(lparam),
-                   L"ImmersiveColorSet") == 0) {
+        ::lstrcmpW(reinterpret_cast<LPCWSTR>(lparam), L"ImmersiveColorSet") == 0;
+#if defined(SUMI_IME_PREVIEW)
+    appearance_changed |= message == WM_SYSCOLORCHANGE ||
+                          message == WM_THEMECHANGED || message == WM_DPICHANGED;
+    if (window_handle == self->theme_window_handle_ && message != WM_NULL &&
+        message == SumiModeIconAppearanceChangedMessage()) {
+      self->langbar_.ReloadModeIconAppearance();
+      if (const auto manager = ComCreateInstance<ITfDisplayAttributeMgr>(
+              CLSID_TF_DisplayAttributeMgr)) {
+        manager->OnUpdateInfo();
+      }
+      BOOL focused = FALSE;
+      if (self->thread_mgr_ &&
+          SUCCEEDED(self->thread_mgr_->IsThreadFocus(&focused)) && focused) {
+        self->PostUIUpdateMessage();
+      }
+      return 0;
+    }
+#endif
+    if (window_handle == self->theme_window_handle_ && appearance_changed) {
       if (self->langbar_.IsInitialized()) {
         self->langbar_.RefreshInputModeIconForThemeChange();
       }
@@ -1681,10 +1831,15 @@ class TipTextServiceImpl
   wil::com_ptr_nothrow<ITfCategoryMgr> category_;
 
   // Represents the display attributes.
+#if defined(SUMI_IME_PREVIEW)
+  std::array<TfGuidAtom, kSumiDisplayAttributeCount> sumi_display_attributes_{};
+  uint32_t sumi_underline_fallback_styles_ = 0;
+#else
   TfGuidAtom input_attribute_;
   TfGuidAtom converted_attribute_;
   TfGuidAtom zenz_live_correction_attribute_;
   TfGuidAtom pending_roman_attribute_;
+#endif
 
   // Used for LangBar integration.
   TipLangBar langbar_;

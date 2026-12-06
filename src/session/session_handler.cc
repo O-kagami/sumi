@@ -54,6 +54,7 @@
 #include "base/vlog.h"
 #include "composer/table.h"
 #include "config/character_form_manager.h"
+#include "config/config_command.h"
 #include "config/config_handler.h"
 #include "engine/engine_interface.h"
 #include "protocol/commands.pb.h"
@@ -292,11 +293,12 @@ bool SessionHandler::AddUserHistory(commands::Command* command) {
 
 bool SessionHandler::GetConfig(commands::Command* command) {
   MOZC_VLOG(1) << "Getting config";
-  *command->mutable_output()->mutable_config() =
-      config::ConfigHandler::GetCopiedConfig();
+  const auto snapshot = config::ReadConfigReply(*command->mutable_output());
   // Ensure the on-memory config is same as the locally stored one
   // because the local data could be changed by sync.
-  UpdateSessions();
+  if (snapshot.config != config_) {
+    UpdateSessions();
+  }
   return true;
 }
 
@@ -308,8 +310,17 @@ bool SessionHandler::SetConfig(commands::Command* command) {
   }
 
   *command->mutable_output()->mutable_config() = command->input().config();
-  MaybeUpdateConfig(command);
+  return MaybeUpdateConfig(command);
+}
 
+bool SessionHandler::PatchConfig(commands::Command* command) {
+  auto* output = command->mutable_output();
+  const auto snapshot =
+      config::PatchConfigReply(command->input().config_patch(), *output);
+  if (output->config_patch_status() == config::ConfigPatch::SAVED &&
+      snapshot.config != config_) {
+    UpdateSessions();
+  }
   return true;
 }
 
@@ -372,6 +383,9 @@ bool SessionHandler::EvalCommand(commands::Command* command) {
     case commands::Input::SET_CONFIG:
       eval_succeeded = SetConfig(command);
       break;
+    case commands::Input::PATCH_CONFIG:
+      eval_succeeded = PatchConfig(command);
+      break;
     case commands::Input::SET_REQUEST:
       eval_succeeded = SetRequest(command);
       break;
@@ -431,13 +445,18 @@ std::unique_ptr<session::Session> SessionHandler::NewSession() {
   return std::make_unique<session::Session>(*engine_);
 }
 
-void SessionHandler::MaybeUpdateConfig(commands::Command* command) {
+bool SessionHandler::MaybeUpdateConfig(commands::Command* command) {
   if (!command->output().has_config()) {
-    return;
+    return true;
+  }
+  if (!config::ConfigHandler::SetConfig(command->output().config())) {
+    command->mutable_output()->clear_config();
+    return false;
   }
 
-  config::ConfigHandler::SetConfig(command->output().config());
   Reload(command);
+  *command->mutable_output()->mutable_config() = *config_;
+  return true;
 }
 
 bool SessionHandler::SendKey(commands::Command* command) {

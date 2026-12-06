@@ -60,6 +60,11 @@ constexpr uint32_t kMaxRubyCompositionGap = 32;
 constexpr uint32_t kMinFontWeight = 100;
 constexpr uint32_t kMaxFontWeight = 900;
 constexpr uint32_t kFontWeightStep = 100;
+#if defined(SUMI_IME_PREVIEW)
+constexpr bool kSumiSuggestionTheme = true;
+#else
+constexpr bool kSumiSuggestionTheme = false;
+#endif
 
 ColorTheme GetConfiguredCandidateWindowColorTheme(
     const config::Config& config) {
@@ -144,12 +149,17 @@ void ApplyPaletteToCandidateStyle(const CandidatePalette& palette,
 void BuildCandidateLikeStyle(ColorTheme theme, const CandidatePalette& palette,
                              const std::string& font_name,
                              uint32_t font_weight, uint32_t size_percent,
-                             RendererStyle* style) {
+                             RendererStyle* style, bool use_sumi_theme = false) {
   RendererStyleHandler::GetDefaultRendererStyle(style);
-  RendererStyleHandler::ApplyCandidateWindowTheme(
-      theme == config::Config::RENDERER_WINDOW_COLOR_DARK, style);
   if (theme == config::Config::RENDERER_WINDOW_COLOR_CUSTOM) {
     ApplyPaletteToCandidateStyle(palette, style);
+  } else {
+    const bool dark = theme == config::Config::RENDERER_WINDOW_COLOR_DARK;
+    if (use_sumi_theme) {
+      RendererStyleHandler::ApplySumiCandidateWindowTheme(dark, style);
+    } else {
+      RendererStyleHandler::ApplyCandidateWindowTheme(dark, style);
+    }
   }
   RendererStyleHandler::ApplyCandidateRubyFont(font_name, style);
   style->mutable_candidate_style()->set_font_weight(
@@ -293,12 +303,25 @@ static void UpdateRendererStyleFromConfigImpl(
           : shared_config->suggest_window_custom_color_palette(),
       suggest_font,
       shared_config->suggest_window_font_weight(),
-      shared_config->suggest_window_size_percent(), &suggestion_style);
+      shared_config->suggest_window_size_percent(), &suggestion_style,
+      kSumiSuggestionTheme);
+  if (kSumiSuggestionTheme && !suggest_font.empty()) {
+    // Apply the chosen family to labels as well as candidate values. Keep
+    // secondary labels at their existing regular weight.
+    suggestion_style.mutable_shortcut_style()->set_font_name(suggest_font);
+    suggestion_style.mutable_footer_style()->set_font_name(suggest_font);
+    suggestion_style.mutable_footer_sub_label_style()->set_font_name(
+        suggest_font);
+  }
 
   const uint32_t candidate_corner_radius =
       ClampCornerRadius(shared_config->candidate_window_custom_corner_radius());
   const uint32_t suggestion_corner_radius =
-      ClampCornerRadius(shared_config->suggest_window_custom_corner_radius());
+      kSumiSuggestionTheme &&
+              !shared_config->has_suggest_window_custom_corner_radius()
+          ? kSumiCandidateCornerRadiusDip
+          : ClampCornerRadius(
+                shared_config->suggest_window_custom_corner_radius());
   const uint32_t ruby_corner_radius =
       ClampCornerRadius(shared_config->ruby_window_custom_corner_radius());
 

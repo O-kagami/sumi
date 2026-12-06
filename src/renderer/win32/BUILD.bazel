@@ -75,7 +75,32 @@ mozc_win32_resource_from_template(
     ],
     resources = [
         "resource.h",
-        "//data/images/win:candidate_window_logo",
+    ] + select({
+        "//:sumi_ime_preview": [],
+        "//conditions:default": ["//data/images/win:candidate_window_logo"],
+    }),
+)
+
+mozc_win32_cc_prod_binary(
+    name = "sumi_candidate_preview",
+    srcs = ["sumi_candidate_preview.cc"],
+    config_compatible_with = select({
+        "//:sumi_ime_preview": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    executable_name_map = {"Mozc": "sumi_candidate_preview.exe"},
+    static_crt = True,
+    tags = MOZC_TAGS.WIN_ONLY + ["manual"],
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = [
+        ":candidate_window",
+        ":win32_dpi_util",
+        "//base/win32:scoped_com",
+        "//base/win32:winmain",
+        "//bazel/win32:dwmapi",
+        "//protocol:candidate_window_cc_proto",
+        "//protocol:renderer_cc_proto",
+        "//renderer:renderer_style_handler",
     ],
 )
 
@@ -178,6 +203,23 @@ mozc_cc_library(
     ],
 )
 
+mozc_cc_test(
+    name = "candidate_window_test",
+    srcs = ["candidate_window_test.cc"],
+    tags = MOZC_TAGS.WIN_ONLY,
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = [
+        ":candidate_window",
+        ":win32_renderer_util",
+        "//base/win32:scoped_com",
+        "//bazel/win32:gdi32",
+        "//protocol:candidate_window_cc_proto",
+        "//renderer:renderer_style_handler",
+        "//testing:gunit_main",
+        "@com_microsoft_wil//:wil",
+    ],
+)
+
 mozc_cc_library(
     name = "win32_renderer_client",
     srcs = ["win32_renderer_client.cc"],
@@ -242,7 +284,13 @@ mozc_cc_library(
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/types:span",
         "@com_microsoft_wil//:wil",
-    ],
+    ] + select({
+        "//:sumi_ime_preview": [
+            "//config:sumi_font_catalog",
+            "//win32/base:sumi_bundled_font",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 mozc_cc_test(
@@ -253,7 +301,14 @@ mozc_cc_test(
     deps = [
         ":text_renderer",
         "//testing:gunit_main",
-    ],
+    ] + select({
+        "//:sumi_ime_preview": [
+            "//config:sumi_font_catalog",
+            "//protocol:renderer_cc_proto",
+            "//renderer:renderer_style_handler",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 mozc_cc_library(
@@ -406,9 +461,13 @@ mozc_cc_library(
     target_compatible_with = ["@platforms//os:windows"],
     visibility = ["//visibility:private"],
     deps = [
+        ":win32_dpi_util",
         "//base:system_util",
+        "//bazel/win32:advapi32",
+        "//bazel/win32:dwmapi",
         "//bazel/win32:gdi32",
         "//bazel/win32:user32",
+        "//config:sumi_underline_level",
         "//protocol:renderer_cc_proto",
         "//renderer:window_effect_util",
         "@com_google_absl//absl/log",
@@ -459,6 +518,7 @@ mozc_cc_test(
     target_compatible_with = ["@platforms//os:windows"],
     deps = [
         ":win32_renderer_util",
+        "//bazel/win32:dwmapi",
         "//protocol:commands_cc_proto",
         "//protocol:renderer_cc_proto",
         "//testing:gunit_main",

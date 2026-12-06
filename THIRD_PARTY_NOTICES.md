@@ -13,6 +13,16 @@ Platform-specific notices for bundled Zenz runtime and model files are maintaine
 These notices cover the bundled Zenz GGUF model, llama.cpp / ggml runtime
 components, and the local inference privacy note.
 
+## Sumi Windows preview fonts
+
+The Sumi preview bundles unmodified Zen Kaku Gothic New, Zen Kaku Gothic
+Antique, and BIZ UDGothic from
+[Google Fonts](https://github.com/google/fonts/tree/5026800714d07231937d92eb4cceabf06e05d74e/ofl).
+The copyright notices and SIL Open Font License 1.1 texts are included beside
+the fonts in `fonts/*-OFL.txt`. The exact files and hashes are pinned in
+`tools/Copy-SumiPreviewFonts.ps1`. Sumi loads the optional fonts locally;
+it does not install them in Windows or download them while running.
+
 ## Generated dictionary data
 
 Release-bundled dictionary notices, source revisions and upstream legal

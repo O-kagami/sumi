@@ -30,12 +30,12 @@
 // Handler of mozc configuration.
 #include "config/config_handler.h"
 
-#include <atomic>
 #include <cstdint>
-#include <map>
-#include <set>
 #include <istream>
+#include <map>
 #include <memory>
+#include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -53,12 +53,17 @@
 #include "base/config_file_stream.h"
 #include "base/hash.h"
 #include "base/port.h"
+#include "base/random.h"
 #include "base/strings/assign.h"
 #include "base/system_util.h"
 #include "base/thread.h"
 #include "base/version.h"
-#include "config/roman_table_presets.h"
 #include "base/vlog.h"
+#include "config/roman_table_presets.h"
+#include "config/sumi_font_catalog.h"
+#include "config/sumi_input_modes.h"
+#include "config/sumi_mode_icon_size.h"
+#include "config/sumi_underline_level.h"
 #include "protocol/config.pb.h"
 
 #ifdef _WIN32
@@ -346,6 +351,11 @@ void SyncEnglishPresetCatalog(Config* config) {
 }
 
 void ApplyMozkeyProductDefaults(Config* config) {
+#if defined(SUMI_IME_PREVIEW)
+  if (!config->has_use_mode_indicator()) {
+    config->set_use_mode_indicator(false);
+  }
+#endif
   if (!config->has_use_live_conversion()) {
     config->set_use_live_conversion(true);
   }
@@ -361,8 +371,19 @@ void ApplyMozkeyProductDefaults(Config* config) {
   if (!config->has_direct_commit_key()) {
     config->set_direct_commit_key(kMozkeyDefaultDirectCommitKey);
   }
+#if defined(SUMI_IME_PREVIEW)
+  // Older Sumi profiles can already contain Mozkey's direct-commit mask.
+  // A comma or full stop extends the composition rather than accepting it.
+  config->set_direct_commit_key(
+      config->direct_commit_key() &
+      ~(Config::DIRECT_COMMIT_KUTEN | Config::DIRECT_COMMIT_TOUTEN));
+#endif
   if (!config->has_use_zenz_live_correction()) {
+#if defined(SUMI_IME_PREVIEW)
+    config->set_use_zenz_live_correction(false);
+#else
     config->set_use_zenz_live_correction(true);
+#endif
   }
   if (!config->has_use_zenz_strict_reading_preservation()) {
     config->set_use_zenz_strict_reading_preservation(false);
@@ -414,6 +435,13 @@ void ApplyMozkeyProductDefaults(Config* config) {
     config->set_pending_roman_dimness_percent(85);
   }
 
+#if defined(SUMI_IME_PREVIEW)
+  // Sumi has one explicit TSF underline palette. Do not expose legacy color
+  // overrides as active in Sumi, even if an older profile still has them set.
+  config->set_use_custom_preedit_underline_color(false);
+  config->set_use_custom_preedit_target_underline_color(false);
+  config->set_use_custom_zenz_live_correction_underline_color(false);
+#else
   // Default Windows TSF preedit underlines for Mozkey. Presence checks are
   // deliberate: older/fresh profiles get the product defaults, while any
   // explicitly stored user choice (including OFF or a custom color) is kept.
@@ -429,6 +457,7 @@ void ApplyMozkeyProductDefaults(Config* config) {
   if (!config->has_preedit_target_underline_color()) {
     config->set_preedit_target_underline_color(0xc1a5ab);
   }
+#endif
 #endif  // _WIN32
   if (!config->has_enable_english_input_exceptions()) {
     config->set_enable_english_input_exceptions(true);
@@ -507,8 +536,6 @@ void NormalizeConfig(Config* config) {
   }
 #endif  // NDEBUG
 
-  mozc::internal::SetConfigVLogLevel(config->verbose_level());
-
   // Initialize platform specific configuration.
   if (config->session_keymap() == Config::NONE) {
     config->set_session_keymap(ConfigHandler::GetDefaultKeyMap());
@@ -520,6 +547,26 @@ void NormalizeConfig(Config* config) {
   }
 
   ApplyMozkeyProductDefaults(config);
+  if (!IsSumiModeIconSizeValid(config->windows_ime_mode_size_percent())) {
+    config->clear_windows_ime_mode_size_percent();
+  }
+  if (!IsSumiInputModeMaskValid(config->sumi_enabled_input_modes())) {
+    config->clear_sumi_enabled_input_modes();
+  }
+  // Keep the legacy booleans usable by older TIPs. A backup with an
+  // out-of-range level falls back to its saved legacy value.
+  if (IsSumiUnderlineLevelValid(config->sumi_hiragana_underline_level())) {
+    config->set_sumi_bold_hiragana_underline(
+        IsSumiUnderlineLevelBold(config->sumi_hiragana_underline_level()));
+  } else {
+    config->clear_sumi_hiragana_underline_level();
+  }
+  if (IsSumiUnderlineLevelValid(config->sumi_other_underline_level())) {
+    config->set_sumi_bold_converted_underline(
+        IsSumiUnderlineLevelBold(config->sumi_other_underline_level()));
+  } else {
+    config->clear_sumi_other_underline_level();
+  }
 
   // Follows bundled preset revisions only while the saved snapshot is intact.
   NormalizeRomanTablePreset(config);
@@ -537,7 +584,11 @@ class ConfigHandlerImpl final {
   std::shared_ptr<const Config> GetSharedConfig() const;
   std::shared_ptr<const Config> GetSharedDefaultConfig() const;
 
-  void SetConfig(Config config);
+  ConfigHandler::Snapshot GetSnapshot() const ABSL_LOCKS_EXCLUDED(mutex_);
+  ConfigPatch::Status PatchConfig(const ConfigPatch& patch,
+                                  ConfigHandler::Snapshot& current)
+      ABSL_LOCKS_EXCLUDED(mutex_);
+  bool SetConfig(Config config) ABSL_LOCKS_EXCLUDED(mutex_);
   void Reload();
 
   void SetConfigFileName(absl::string_view filename)
@@ -546,11 +597,23 @@ class ConfigHandlerImpl final {
   std::string GetConfigFileName() const ABSL_LOCKS_EXCLUDED(mutex_);
 
  private:
-  void SetConfigInternal(std::shared_ptr<Config> config);
+  bool SetConfigLocked(Config config) ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  void ReloadLocked() ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  void PublishConfig(std::shared_ptr<Config> config)
+      ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
 
+  struct Fingerprints {
+    uint64_t config;   // Full normalized config.
+    uint64_t content;  // Without the modification timestamp.
+  };
+
+  // Writes, reloads and deduplication use one lock. Readers only need the
+  // immutable snapshot; they do not wait for disk I/O.
   std::string filename_ ABSL_GUARDED_BY(mutex_);
-  std::atomic<uint64_t> config_hash_ = 0;   // hash of final config.
-  std::atomic<uint64_t> content_hash_ = 0;  // hash w/o metadata.
+  std::optional<Fingerprints> persisted_ ABSL_GUARDED_BY(mutex_);
+  // Start at a different revision in each process so settings clients cannot
+  // accidentally apply a stale edit to a restarted server.
+  uint64_t revision_ ABSL_GUARDED_BY(mutex_) = Random()();
   AtomicSharedPtr<Config> config_;
   std::shared_ptr<const Config> default_config_;
   mutable absl::Mutex mutex_;
@@ -571,20 +634,234 @@ std::shared_ptr<const Config> ConfigHandlerImpl::GetSharedDefaultConfig()
   return default_config_;
 }
 
-// update internal data
-void ConfigHandlerImpl::SetConfigInternal(std::shared_ptr<Config> config) {
+void ConfigHandlerImpl::PublishConfig(std::shared_ptr<Config> config) {
+  mozc::internal::SetConfigVLogLevel(config->verbose_level());
+  if (++revision_ == 0) {
+    ++revision_;
+  }
   config_.store(std::move(config));
 }
 
-void ConfigHandlerImpl::SetConfig(Config config) {
+ConfigHandler::Snapshot ConfigHandlerImpl::GetSnapshot() const {
+  absl::ReaderMutexLock lock(mutex_);
+  return {GetSharedConfig(), revision_};
+}
+
+ConfigPatch::Status ConfigHandlerImpl::PatchConfig(
+    const ConfigPatch& patch, ConfigHandler::Snapshot& current) {
+  absl::WriterMutexLock lock(mutex_);
+  current = {GetSharedConfig(), revision_};
+  const auto persist = [&](Config edited) {
+    if (!SetConfigLocked(std::move(edited))) {
+      return ConfigPatch::WRITE_FAILED;
+    }
+    current = {GetSharedConfig(), revision_};
+    return ConfigPatch::SAVED;
+  };
+  if (patch.has_sumi_restore_config()) {
+    if (!patch.has_expected_revision() ||
+        patch.sumi_restore_config().ByteSizeLong() == 0) {
+      return ConfigPatch::INVALID_PATCH;
+    }
+    if (patch.expected_revision() != current.revision) {
+      return ConfigPatch::CONFLICT;
+    }
+    return persist(patch.sumi_restore_config());
+  }
+
+  const bool supports_underline_levels =
+      patch.has_sumi_settings_with_underline_levels();
+  const bool supports_input_width =
+      supports_underline_levels || patch.has_sumi_settings_with_input_width();
+  const bool supports_underline_styles =
+      supports_input_width || patch.has_sumi_settings_with_underline_styles();
+  const bool supports_script_underlines =
+      supports_underline_styles || patch.has_sumi_settings_with_script_underlines();
+  const bool supports_underline_visibility =
+      supports_script_underlines ||
+      patch.has_sumi_settings_with_underline_visibility();
+  const bool has_underline_edit =
+      supports_underline_visibility || patch.has_sumi_settings_with_underlines();
+  const bool has_font_edit =
+      has_underline_edit || patch.has_sumi_settings_with_fonts();
+  const bool has_windows_edit =
+      has_font_edit || patch.has_sumi_windows_settings();
+  const bool supports_size =
+      has_windows_edit || patch.has_sumi_settings_with_mode_size();
+  const auto& settings =
+      supports_underline_levels ? patch.sumi_settings_with_underline_levels()
+      : supports_input_width ? patch.sumi_settings_with_input_width()
+      : supports_underline_styles ? patch.sumi_settings_with_underline_styles()
+      : supports_script_underlines ? patch.sumi_settings_with_script_underlines()
+      : supports_underline_visibility ? patch.sumi_settings_with_underline_visibility()
+      : has_underline_edit ? patch.sumi_settings_with_underlines()
+      : has_font_edit ? patch.sumi_settings_with_fonts()
+      : has_windows_edit ? patch.sumi_windows_settings()
+      : supports_size ? patch.sumi_settings_with_mode_size()
+                      : patch.sumi_settings();
+  const bool change_size = settings.has_windows_ime_mode_size_percent();
+  const bool change_indicator = settings.has_use_mode_indicator();
+  const bool change_modes = settings.has_sumi_enabled_input_modes();
+  const bool change_mode_font = settings.has_windows_ime_mode_font();
+  const bool change_mode_weight = settings.has_windows_ime_mode_font_weight();
+  const bool change_candidate_font =
+      settings.has_sumi_candidate_font_id() ||
+      settings.has_sumi_candidate_font_weight();
+  const bool change_input_underline =
+      settings.has_sumi_show_unconverted_underline();
+  const bool change_converted_underline =
+      settings.has_sumi_bold_converted_underline();
+  const bool change_underline_visibility =
+      settings.has_sumi_show_preedit_underlines();
+  const bool change_hiragana_weight = settings.has_sumi_bold_hiragana_underline();
+  const bool change_hiragana_pattern =
+      settings.has_sumi_dashed_hiragana_underline();
+  const bool change_target_emphasis =
+      settings.has_sumi_emphasize_conversion_target();
+  const bool change_digit_width = settings.has_sumi_half_width_digits();
+  const bool change_symbol_width = settings.has_sumi_half_width_symbols();
+  const bool change_hiragana_level = settings.has_sumi_hiragana_underline_level();
+  const bool change_other_level = settings.has_sumi_other_underline_level();
+  const bool invalid_levels =
+      ((change_hiragana_level || change_other_level) &&
+       !supports_underline_levels) ||
+      (change_hiragana_level &&
+       (change_hiragana_weight ||
+        !IsSumiUnderlineLevelValid(settings.sumi_hiragana_underline_level()))) ||
+      (change_other_level &&
+       (change_converted_underline ||
+        !IsSumiUnderlineLevelValid(settings.sumi_other_underline_level())));
+  const bool invalid_size =
+      change_size &&
+      (!supports_size ||
+       !IsSumiModeIconSizeValid(settings.windows_ime_mode_size_percent()));
+  const bool invalid_modes = change_modes &&
+      !IsSumiInputModeMaskValid(settings.sumi_enabled_input_modes());
+  const bool invalid_font =
+      (change_mode_weight &&
+       (!has_font_edit || !change_mode_font)) ||
+      (change_mode_font &&
+       (!IsSumiTypefaceValid(settings.windows_ime_mode_font(),
+                            settings.windows_ime_mode_font_weight()) ||
+        (!has_font_edit &&
+         settings.windows_ime_mode_font() >= kSumiLegacyModeFontCount))) ||
+      (change_candidate_font &&
+       (!has_font_edit || !settings.has_sumi_candidate_font_id() ||
+        !settings.has_sumi_candidate_font_weight() ||
+        !IsSumiCandidateTypefaceValid(settings.sumi_candidate_font_id(),
+                                      settings.sumi_candidate_font_weight())));
+  if (!patch.has_expected_revision() ||
+      !(patch.has_use_live_conversion() || settings.has_use_live_conversion() ||
+        change_mode_font || change_size || change_indicator || change_modes ||
+        change_candidate_font || change_input_underline ||
+        change_converted_underline || change_underline_visibility ||
+        change_hiragana_weight || change_hiragana_pattern ||
+        change_target_emphasis || change_digit_width || change_symbol_width ||
+        change_hiragana_level || change_other_level) ||
+      invalid_size || invalid_modes || invalid_font || invalid_levels ||
+      ((change_input_underline || change_converted_underline) &&
+       !has_underline_edit) ||
+      (change_underline_visibility && !supports_underline_visibility) ||
+      (change_hiragana_weight && !supports_script_underlines) ||
+      ((change_hiragana_pattern || change_target_emphasis) &&
+       !supports_underline_styles) ||
+      ((change_digit_width || change_symbol_width) && !supports_input_width) ||
+      (!has_windows_edit && (change_indicator || change_modes))) {
+    return ConfigPatch::INVALID_PATCH;
+  }
+  if (patch.expected_revision() != current.revision) {
+    return ConfigPatch::CONFLICT;
+  }
+  Config edited = *current.config;
+  if (patch.has_use_live_conversion()) {
+    edited.set_use_live_conversion(patch.use_live_conversion());
+  } else if (settings.has_use_live_conversion()) {
+    edited.set_use_live_conversion(settings.use_live_conversion());
+  }
+  if (change_mode_font) {
+    // A V2–V4 client only knows the family. Keep the weight when it leaves
+    // that family alone, and return to automatic when it switches families.
+    if (change_mode_weight) {
+      edited.set_windows_ime_mode_font_weight(
+          settings.windows_ime_mode_font_weight());
+    } else if (edited.windows_ime_mode_font() != settings.windows_ime_mode_font()) {
+      edited.clear_windows_ime_mode_font_weight();
+    }
+    edited.set_windows_ime_mode_font(settings.windows_ime_mode_font());
+  }
+  if (change_candidate_font) {
+    // In Sumi the main candidate window uses suggestion styling for both
+    // prediction and manual conversion.
+    const auto* family = FindSumiFont(settings.sumi_candidate_font_id());
+    const auto weight = settings.sumi_candidate_font_weight();
+    edited.set_suggest_window_font_name(
+        family == nullptr ? std::string_view{} : family->name);
+    edited.set_suggest_window_font_weight(weight == 0 ? 400 : weight);
+  }
+  if (change_size) {
+    edited.set_windows_ime_mode_size_percent(
+        settings.windows_ime_mode_size_percent());
+  }
+  if (change_indicator) {
+    edited.set_use_mode_indicator(settings.use_mode_indicator());
+  }
+  if (change_modes) {
+    edited.set_sumi_enabled_input_modes(settings.sumi_enabled_input_modes());
+  }
+  if (change_input_underline) {
+    edited.set_sumi_show_unconverted_underline(
+        settings.sumi_show_unconverted_underline());
+  }
+  if (change_converted_underline) {
+    edited.set_sumi_bold_converted_underline(
+        settings.sumi_bold_converted_underline());
+    edited.clear_sumi_other_underline_level();
+  }
+  if (change_underline_visibility) {
+    edited.set_sumi_show_preedit_underlines(
+        settings.sumi_show_preedit_underlines());
+  }
+  if (change_hiragana_weight) {
+    edited.set_sumi_bold_hiragana_underline(settings.sumi_bold_hiragana_underline());
+    edited.clear_sumi_hiragana_underline_level();
+  }
+  if (change_hiragana_pattern) {
+    edited.set_sumi_dashed_hiragana_underline(
+        settings.sumi_dashed_hiragana_underline());
+  }
+  if (change_target_emphasis) {
+    edited.set_sumi_emphasize_conversion_target(
+        settings.sumi_emphasize_conversion_target());
+  }
+  if (change_digit_width) {
+    edited.set_sumi_half_width_digits(settings.sumi_half_width_digits());
+  }
+  if (change_symbol_width) {
+    edited.set_sumi_half_width_symbols(settings.sumi_half_width_symbols());
+  }
+  if (change_hiragana_level) {
+    edited.set_sumi_hiragana_underline_level(settings.sumi_hiragana_underline_level());
+  }
+  if (change_other_level) {
+    edited.set_sumi_other_underline_level(settings.sumi_other_underline_level());
+  }
+  return persist(std::move(edited));
+}
+
+bool ConfigHandlerImpl::SetConfig(Config config) {
+  absl::WriterMutexLock lock(mutex_);
+  return SetConfigLocked(std::move(config));
+}
+
+bool ConfigHandlerImpl::SetConfigLocked(Config config) {
   MaybeMigrateMozkeyCustomKeymap(&config);
 
   const uint64_t config_hash = CityFingerprint(config.SerializeAsString());
 
   // If the wire format of config is identical to the one of the previously
   // stored config, skip updating.
-  if (config_hash_ == config_hash) {
-    return;
+  if (persisted_ && persisted_->config == config_hash) {
+    return true;
   }
 
   auto output_config = std::make_shared<Config>(std::move(config));
@@ -597,22 +874,21 @@ void ConfigHandlerImpl::SetConfig(Config config) {
   output_config->mutable_general_config()->clear_last_modified_time();
   const uint64_t content_hash =
       CityFingerprint(output_config->SerializeAsString());
-  if (content_hash_ == content_hash) {
-    return;
+  if (persisted_ && persisted_->content == content_hash) {
+    return true;
   }
-  content_hash_ = content_hash;
 
-  // Set metadata and update `config_hash_`.
+  // Do not publish or deduplicate this attempted save until it is on disk.
   SetMetaData(output_config.get());
-  config_hash_ = CityFingerprint(output_config->SerializeAsString());
+  const std::string serialized = output_config->SerializeAsString();
 
-  const std::string filename = GetConfigFileName();
-
-  MOZC_VLOG(1) << "Setting new config: " << filename;
-  ConfigFileStream::AtomicUpdate(filename, output_config->SerializeAsString());
+  MOZC_VLOG(1) << "Setting new config: " << filename_;
+  if (!ConfigFileStream::AtomicUpdate(filename_, serialized)) {
+    return false;
+  }
 
 #ifdef _WIN32
-  ConfigFileStream::FixupFilePermission(filename);
+  ConfigFileStream::FixupFilePermission(filename_);
 #endif  // _WIN32
 
 #ifdef DEBUG
@@ -620,25 +896,30 @@ void ConfigHandlerImpl::SetConfig(Config config) {
       "# This is a text-based config file for debugging.\n"
       "# Nothing happens when you edit this file manually.\n",
       *output_config);
-  ConfigFileStream::AtomicUpdate(absl::StrCat(filename, ".txt"), debug_content);
+  ConfigFileStream::AtomicUpdate(absl::StrCat(filename_, ".txt"), debug_content);
 #endif  // DEBUG
 
-  SetConfigInternal(output_config);
+  persisted_ = Fingerprints{CityFingerprint(serialized), content_hash};
+  PublishConfig(std::move(output_config));
+  return true;
 }
 
 // Reload from file
 void ConfigHandlerImpl::Reload() {
-  const std::string filename = GetConfigFileName();
+  absl::WriterMutexLock lock(mutex_);
+  ReloadLocked();
+}
 
-  MOZC_VLOG(1) << "Reloading config file: " << filename;
-  std::unique_ptr<std::istream> is(ConfigFileStream::OpenReadBinary(filename));
+void ConfigHandlerImpl::ReloadLocked() {
+  MOZC_VLOG(1) << "Reloading config file: " << filename_;
+  std::unique_ptr<std::istream> is(ConfigFileStream::OpenReadBinary(filename_));
   auto input_config = std::make_shared<Config>();
   bool loaded_from_file = false;
 
   if (is == nullptr) {
-    LOG(ERROR) << filename << " is not found";
+    LOG(ERROR) << filename_ << " is not found";
   } else if (!input_config->ParseFromIstream(is.get())) {
-    LOG(ERROR) << filename << " is broken";
+    LOG(ERROR) << filename_ << " is broken";
     input_config->Clear();  // revert to default setting
   } else {
     loaded_from_file = true;
@@ -652,12 +933,13 @@ void ConfigHandlerImpl::Reload() {
   // unrelated product defaults remain represented by field absence.
   if (MaybeMigrateMozkeyCustomKeymap(input_config.get())) {
     SetMetaData(input_config.get());
-    if (!ConfigFileStream::AtomicUpdate(filename,
+    if (!ConfigFileStream::AtomicUpdate(filename_,
                                         input_config->SerializeAsString())) {
-      LOG(ERROR) << "Failed to persist CUSTOM keymap migration: " << filename;
+      LOG(ERROR) << "Failed to persist CUSTOM keymap migration: " << filename_;
+      loaded_from_file = false;
     } else {
 #ifdef _WIN32
-      ConfigFileStream::FixupFilePermission(filename);
+      ConfigFileStream::FixupFilePermission(filename_);
 #endif  // _WIN32
     }
   }
@@ -668,27 +950,25 @@ void ConfigHandlerImpl::Reload() {
   // Keep SetConfig()'s deduplication fingerprints synchronized with the config
   // installed by Reload().  Otherwise an identical value from a previous
   // config file (or before an external reload) can suppress a necessary write.
-  // A missing or broken file has no persisted config to deduplicate against.
+  // Missing/broken files and failed migrations cannot deduplicate a save.
   if (loaded_from_file) {
-    config_hash_ = CityFingerprint(input_config->SerializeAsString());
     Config without_modified_time = *input_config;
     without_modified_time.mutable_general_config()->clear_last_modified_time();
-    content_hash_ = CityFingerprint(without_modified_time.SerializeAsString());
+    persisted_ =
+        Fingerprints{CityFingerprint(input_config->SerializeAsString()),
+                     CityFingerprint(without_modified_time.SerializeAsString())};
   } else {
-    config_hash_ = 0;
-    content_hash_ = 0;
+    persisted_.reset();
   }
 
-  SetConfigInternal(input_config);
+  PublishConfig(std::move(input_config));
 }
 
 void ConfigHandlerImpl::SetConfigFileName(const absl::string_view filename) {
-  {
-    absl::WriterMutexLock lock(mutex_);
-    MOZC_VLOG(1) << "set new config file name: " << filename;
-    strings::Assign(filename_, filename);
-  }
-  Reload();
+  absl::WriterMutexLock lock(mutex_);
+  MOZC_VLOG(1) << "set new config file name: " << filename;
+  strings::Assign(filename_, filename);
+  ReloadLocked();
 }
 
 std::string ConfigHandlerImpl::GetConfigFileName() const {
@@ -703,8 +983,17 @@ std::shared_ptr<const Config> ConfigHandler::GetSharedConfig() {
   return GetConfigHandlerImpl()->GetSharedConfig();
 }
 
-void ConfigHandler::SetConfig(Config config) {
-  GetConfigHandlerImpl()->SetConfig(std::move(config));
+bool ConfigHandler::SetConfig(Config config) {
+  return GetConfigHandlerImpl()->SetConfig(std::move(config));
+}
+
+ConfigHandler::Snapshot ConfigHandler::GetSnapshot() {
+  return GetConfigHandlerImpl()->GetSnapshot();
+}
+
+ConfigPatch::Status ConfigHandler::PatchConfig(const ConfigPatch& patch,
+                                               Snapshot& current) {
+  return GetConfigHandlerImpl()->PatchConfig(patch, current);
 }
 
 // static

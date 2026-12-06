@@ -33,6 +33,7 @@
 #define MOZC_RENDERER_WINDOW_UTIL_H_
 
 #include <cstdint>
+#include <optional>
 
 #include "base/coordinates.h"
 
@@ -67,13 +68,18 @@ class WindowUtil {
   // the first candidate text with |target_point.y| while horizontal placement
   // is adjacent to |preedit_rect|: the left side is preferred and the right
   // side is the fallback.
+  // |preedit_gap| adds screen-coordinate clearance on either side for
+  // horizontal writing. It is ignored for vertical writing.
+  // |work_area_margin| keeps the outline away from monitor edges when the
+  // complete popup fits, reducing the margin on any axis that lacks room.
   // |working_area| is the available area in the current monitor.  If
   // caller fails to obtain |working_area|, set its width or height as
   // 0.  Then it doesn't care the monitor.
   static Rect GetWindowRectForMainWindowFromTargetPointAndPreedit(
       const Point& target_point, const Rect& preedit_rect,
       const Size& window_size, const Point& zero_point_offset,
-      const Rect& working_area, bool vertical);
+      const Rect& working_area, bool vertical, int preedit_gap = 0,
+      int work_area_margin = 0);
 
   // Returns the input-mode indicator rectangle. The preferred placement keeps
   // |top_anchor_offset| aligned to the bottom-left of |target_rect|, preserving
@@ -167,6 +173,12 @@ class WindowUtil {
   static Rect GetWindowRectForInfolistWindow(const Size& window_size,
                                              const Rect& candidate_rect,
                                              const Rect& working_area);
+
+  // Places an optional infolist beside the candidates without touching or
+  // covering them. Returns no position if the panel cannot fit on either side.
+  static std::optional<Rect> GetSeparatedInfolistRect(
+      const Size& window_size, const Rect& candidate_rect,
+      const Rect& working_area, int gap);
 
   // Returns an infolist rectangle that avoids both |candidate_rect| and
   // |avoid_rect| whenever the working area allows it.  The side opposite

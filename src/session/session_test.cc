@@ -12315,6 +12315,7 @@ TEST_F(SessionTest,
   segment->set_key("ふんっ");
   segment->set_value("フンッ");
   segment->set_value_length(Util::CharsLen("フンッ"));
+  segment->set_is_converted(true);
 
   command.Clear();
   InsertCharacterChars("l", &session, &command);
@@ -12323,6 +12324,9 @@ TEST_F(SessionTest,
   EXPECT_TRUE(command.output().live_conversion_pending());
   EXPECT_FALSE(command.output().has_candidate_window());
   EXPECT_PREEDIT("フンッｌ", command);
+  ASSERT_EQ(command.output().preedit().segment_size(), 2);
+  EXPECT_TRUE(command.output().preedit().segment(0).is_converted());
+  EXPECT_FALSE(command.output().preedit().segment(1).is_converted());
   EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
 
   Mock::VerifyAndClearExpectations(converter.get());

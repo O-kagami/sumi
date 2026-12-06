@@ -70,6 +70,9 @@
 
 #include <memory>  // for unique_ptr
 
+#if defined(SUMI_IME_PREVIEW)
+#include "base/win32/sumi_ime_identity.h"
+#endif
 #include "base/win32/wide_char.h"
 #include "base/win32/win_util.h"
 #else  // _WIN32
@@ -452,6 +455,14 @@ class ProgramFilesX86Cache {
   std::string path_;
 };
 
+#if defined(SUMI_IME_PREVIEW)
+std::wstring GetTipRegistryPath() {
+  wchar_t clsid[39] = {};
+  ::StringFromGUID2(win32::kSumiTextServiceGuid, clsid, 39);
+  return std::wstring(L"SOFTWARE\\Classes\\CLSID\\") + clsid +
+         L"\\InprocServer32";
+}
+#else
 constexpr wchar_t kMozcTipClsid[] =
     L"SOFTWARE\\Classes\\CLSID\\"
 #ifdef GOOGLE_JAPANESE_INPUT_BUILD
@@ -460,12 +471,19 @@ constexpr wchar_t kMozcTipClsid[] =
     L"{10A67BC8-22FA-4A59-90DC-2546652C56BF}"
 #endif  // GOOGLE_JAPANESE_INPUT_BUILD
     L"\\InprocServer32";
+#endif
 
 std::string GetMozcInstallDirFromRegistry() {
   // TSF requires the path of "mozc_tip64.dll" to be registered in the registry,
   // which tells us Mozc's installation directory.
   HKEY key = nullptr;
-  LSTATUS result = ::RegOpenKeyExW(HKEY_LOCAL_MACHINE, kMozcTipClsid, 0,
+#if defined(SUMI_IME_PREVIEW)
+  const std::wstring tip_key = GetTipRegistryPath();
+  const wchar_t* tip_key_path = tip_key.c_str();
+#else
+  const wchar_t* tip_key_path = kMozcTipClsid;
+#endif
+  LSTATUS result = ::RegOpenKeyExW(HKEY_LOCAL_MACHINE, tip_key_path, 0,
                                    KEY_READ | KEY_WOW64_64KEY, &key);
   if (result != ERROR_SUCCESS) {
     return "";
@@ -496,6 +514,10 @@ std::string SystemUtil::GetServerDirectory() {
   if (!install_dir_from_registry.empty()) {
     return install_dir_from_registry;
   }
+#if defined(SUMI_IME_PREVIEW)
+  // Do not fall back to an unregistered location or to the installed Mozkey.
+  return "";
+#else
   DCHECK(SUCCEEDED(ProgramFilesX86Cache::GetInstance()->result()));
 #if defined(GOOGLE_JAPANESE_INPUT_BUILD)
   return FileUtil::JoinPath(
@@ -506,6 +528,7 @@ std::string SystemUtil::GetServerDirectory() {
   return FileUtil::JoinPath(ProgramFilesX86Cache::GetInstance()->path(),
                             kProductNameInEnglish);
 #endif  // GOOGLE_JAPANESE_INPUT_BUILD
+#endif  // SUMI_IME_PREVIEW
 
 #elif defined(__APPLE__)
   return MacUtil::GetServerDirectory();
