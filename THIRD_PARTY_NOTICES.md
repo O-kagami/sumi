@@ -23,6 +23,16 @@ the fonts in `fonts/*-OFL.txt`. The exact files and hashes are pinned in
 `tools/Copy-SumiPreviewFonts.ps1`. Sumi loads the optional fonts locally;
 it does not install them in Windows or download them while running.
 
+## Sumi Windows package notices
+
+The Sumi build places the upstream credits and the Mozc base dictionary terms
+in `licenses/upstream/`. Windows App SDK and WebView2 dependency notices are
+copied from the actual NuGet restore to `licenses/<package>/<version>/`. These
+include the applicable Microsoft Software License Terms where provided. They
+are separate from Sumi's source license. The unmodified Visual C++ CRT files
+come from the [Visual Studio redistributable directory](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution);
+their redistribution remains subject to the applicable Visual Studio terms.
+
 ## Generated dictionary data
 
 Release-bundled dictionary notices, source revisions and upstream legal

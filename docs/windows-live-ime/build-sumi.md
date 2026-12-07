@@ -44,7 +44,7 @@ $lists = 'out\sumi-ime-settings\msix-binaries'
 
 ## ARM64 MSI
 
-ネイティブ ARM64 Windows でのみ利用できる開発用手順。MSIX 用の絶対パスのスナップショットではなく、ARM64 の `cquery` の相対パスを使う。`$version` は未使用の三要素版（1.0.3 以上）を選ぶ。
+ネイティブ ARM64 Windows でのみ利用できる開発用手順。以下は ARM64 の `cquery` によるビルド例。同じ ARM64 製品ビルドの `msix-binaries/bazel-arm64.txt` を保持している場合、その絶対パスのスナップショットと対応する WinUI の Release 出力も使える。昇格実験版の出力は使わない。`$version` は未使用の三要素版（1.0.3 以上）を選ぶ。
 
 ```powershell
 $targets = @('//win32/tip:mozc_tip64arm', '//server:mozc_server_win',
@@ -76,4 +76,6 @@ if ($LASTEXITCODE -ne 0) { throw 'WiX の準備に失敗しました。' }
 
 出力は `out/sumi-ime-settings/msi/Sumi-IME-Preview-<version>-arm64.msi`。必要に応じ、同じビルドの `msi/build-*/bundle` を使って `.\tools\Test-SumiPreviewMsi.ps1 -Msi <MSI> -Bundle <bundle>` で展開・照合する。上流 Mozkey の x64 MSI を Sumi の MSI として使用しない。
 
-ビルドの来歴・署名・配布判定は[署名の準備手順](../../tools/release/signpath/README.md)に分けている。
+ステージングには MSBuild の復元結果 `out/sumi-ime-settings/obj/project.assets.json` も必要。実際の復元先から Windows App SDK などの通知を `licenses/` に取り込む。通知の同梱は再配布条件の最終確認に代わるものではない。
+
+ビルドの来歴・署名の判定は[署名の準備手順](../../tools/release/signpath/README.md)、GitHub Releases と WinGet の配布判定は[公開手順](github-winget-release.md)を参照。

@@ -61,7 +61,7 @@ if ($Action -eq 'Stage') {
     function Find-Output([string]$Suffix) {
         $matches = @($outputs | Where-Object {
             $_.EndsWith("/$Suffix", [StringComparison]::Ordinal) -and
-                ($_.StartsWith('bazel-out/') -or ($ForMsix -and [IO.Path]::IsPathFullyQualified($_)))
+                ($_.StartsWith('bazel-out/') -or [IO.Path]::IsPathFullyQualified($_))
         })
         if ($matches.Count -ne 1) { throw "Expected one Bazel output for $Suffix." }
         if ([IO.Path]::IsPathFullyQualified($matches[0])) { return $matches[0] }
@@ -118,6 +118,9 @@ if ($Action -eq 'Stage') {
         [IO.Directory]::CreateDirectory((Split-Path -Parent $target)) | Out-Null
         [IO.File]::Copy($file.FullName, $target, $false)
     }
+    & (Join-Path $PSScriptRoot 'Copy-SumiPackageNotices.ps1') `
+        -Assets (Join-Path $repo 'out\sumi-ime-settings\obj\project.assets.json') `
+        -Destination (Join-Path $stage 'licenses')
     & (Join-Path $PSScriptRoot 'Copy-SumiPreviewFonts.ps1') `
         -Destination (Join-Path $stage 'fonts')
     if (-not $ForMsix) {
